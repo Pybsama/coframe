@@ -1,0 +1,11 @@
+{
+  "name": "@coframe/desktop",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Coframe Native Desktop App (Tauri v2) sharing @coframe/web unchanged via PlatformBridge.",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Coframe",
+  "version": "0.1.0",
+  "identifier": "org.coframe.whiteboard",
+  "build": {
+    "beforeDevCommand": "pnpm --filter @coframe/web dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm --filter @coframe/web build",
+    "frontendDist": "../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Coframe — Realtime Voice AI Whiteboard",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' https: http://localhost:* ws://localhost:* wss:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "fileAssociations": [
+      {
+        "ext": ["wb"],
+        "name": "Coframe Whiteboard Bundle",
+        "mimeType": "application/x-coframe-bundle",
+        "role": "Editor"
+      }
+    ]
+  }
+}

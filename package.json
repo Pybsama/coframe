@@ -1,0 +1,27 @@
+{
+  "name": "coframe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source real-time voice AI whiteboard for students, developers, and teams.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@11.8.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @coframe/server --filter @coframe/web dev",
+    "dev:web": "pnpm --filter @coframe/web dev",
+    "dev:server": "pnpm --filter @coframe/server dev",
+    "build": "pnpm -r --filter \"./packages/*\" build && pnpm --filter @coframe/server build && pnpm --filter @coframe/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "pnpm -r clean"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0",
+    "@types/node": "^24.0.0"
+  }
+}

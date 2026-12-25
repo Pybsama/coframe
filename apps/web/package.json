@@ -1,0 +1,32 @@
+{
+  "name": "@coframe/web",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\""
+  },
+  "dependencies": {
+    "@coframe/ai-core": "workspace:*",
+    "@coframe/canvas-engine": "workspace:*",
+    "@coframe/layout-engine": "workspace:*",
+    "@coframe/mode-packs": "workspace:*",
+    "@coframe/platform": "workspace:*",
+    "@coframe/providers": "workspace:*",
+    "@coframe/schema": "workspace:*",
+    "@hocuspocus/provider": "^2.15.2",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "vite": "^6.3.5"
+  }
+}

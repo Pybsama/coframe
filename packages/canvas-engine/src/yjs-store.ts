@@ -1,0 +1,313 @@
+import * as Y from "yjs";
+import { IndexeddbPersistence } from "y-indexeddb";
+import {
+  canRoleMutateElement,
+  type BoardElement,
+  type BoardMeta,
+  type MemoryEntry,
+  type ProposalGroupSummary,
+  type RoomRole,
+  type SceneGraph
+} from "@coframe/schema";
+import { elementToRect, unionRects } from "@coframe/layout-engine";
+
+export const HUMAN_ORIGIN = "coframe:human";
+export const AI_ORIGIN = "coframe:ai";
+export const EXTERNAL_AGENT_ORIGIN = "coframe:external";
+
+export class BoardStore {
+  readonly doc: Y.Doc;
+  readonly elementsMap: Y.Map<BoardElement>;
+  readonly memoryMap: Y.Map<MemoryEntry>;
+  readonly metaMap: Y.Map<unknown>;
+  readonly undoManager: Y.UndoManager;
+  private persistence: IndexeddbPersistence | null = null;
+  private listeners = new Set<() => void>();
+  private role: RoomRole = "owner";
+
+  constructor(boardId: string, enableIndexedDb = typeof indexedDB !== "undefined", initialSnapshot?: Uint8Array) {
+    this.doc = new Y.Doc();
+    if (initialSnapshot) {
+      Y.applyUpdate(this.doc, initialSnapshot, HUMAN_ORIGIN);
+    }
+    this.elementsMap = this.doc.getMap<BoardElement>("elements");
+    this.memoryMap = this.doc.getMap<MemoryEntry>("memory");
+    this.metaMap = this.doc.getMap<unknown>("meta");
+
+    if (!this.metaMap.get("id")) {
+      const now = Date.now();
+      this.doc.transact(() => {
+        this.metaMap.set("id", boardId);
+        this.metaMap.set("title", "Untitled Board");
+        this.metaMap.set("theme", "vellum");
+        this.metaMap.set("gridStyle", "grid");
+        this.metaMap.set("defaultStyle", "sketchy");
+        this.metaMap.set("modeId", "tutor");
+        this.metaMap.set("createdAt", now);
+        this.metaMap.set("updatedAt", now);
+      }, HUMAN_ORIGIN);
+    }
+
+    this.undoManager = new Y.UndoManager([this.elementsMap, this.memoryMap], {
+      trackedOrigins: new Set([HUMAN_ORIGIN, AI_ORIGIN, EXTERNAL_AGENT_ORIGIN])
+    });
+
+    const notify = () => {
+      for (const fn of this.listeners) fn();
+    };
+    this.elementsMap.observe(notify);
+    this.memoryMap.observe(notify);
+    this.metaMap.observe(notify);
+
+    if (enableIndexedDb) {
+      this.persistence = new IndexeddbPersistence(`coframe-board-${boardId}`, this.doc);
+    }
+  }
+
+  whenSynced(): Promise<void> {
+    if (!this.persistence) return Promise.resolve();
+    return this.persistence.whenSynced.then(() => undefined);
+  }
+
+  setRole(role: RoomRole): void {
+    this.role = role;
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  getMeta(): BoardMeta {
+    return {
+      id: String(this.metaMap.get("id") ?? "default"),
+      title: String(this.metaMap.get("title") ?? "Untitled Board"),
+      theme: (this.metaMap.get("theme") as BoardMeta["theme"]) ?? "vellum",
+      gridStyle: (this.metaMap.get("gridStyle") as BoardMeta["gridStyle"]) ?? "grid",
+      defaultStyle: (this.metaMap.get("defaultStyle") as BoardMeta["defaultStyle"]) ?? "sketchy",
+      modeId: (this.metaMap.get("modeId") as BoardMeta["modeId"]) ?? "tutor",
+      createdAt: Number(this.metaMap.get("createdAt") ?? Date.now()),
+      updatedAt: Number(this.metaMap.get("updatedAt") ?? Date.now())
+    };
+  }
+
+  updateMeta(patch: Partial<BoardMeta>): void {
+    this.doc.transact(() => {
+      for (const [k, v] of Object.entries(patch)) {
+        if (v !== undefined) this.metaMap.set(k, v);
+      }
+      this.metaMap.set("updatedAt", Date.now());
+    }, HUMAN_ORIGIN);
+  }
+
+  getElements(): BoardElement[] {
+    const out: BoardElement[] = [];
+    this.elementsMap.forEach((v) => out.push(v));
+    out.sort((a, b) => a.zIndex - b.zIndex || a.createdAt - b.createdAt);
+    return out;
+  }
+
+  getElement(id: string): BoardElement | undefined {
+    return this.elementsMap.get(id);
+  }
+
+  getNextZIndex(): number {
+    let max = 0;
+    this.elementsMap.forEach((v) => {
+      if (v.zIndex > max) max = v.zIndex;
+    });
+    return max + 1;
+  }
+
+  upsertElement(
+    el: BoardElement,
+    origin: string = HUMAN_ORIGIN,
+    actorRole: RoomRole = this.role
+  ): boolean {
+    const existing = this.elementsMap.get(el.id);
+    const op = existing ? "update" : "create";
+    if (!canRoleMutateElement(actorRole, existing ?? el, op)) {
+      return false;
+    }
+    this.doc.transact(() => {
+      this.elementsMap.set(el.id, { ...el, updatedAt: Date.now() });
+      this.metaMap.set("updatedAt", Date.now());
+    }, origin);
+    return true;
+  }
+
+  updateElement(
+    id: string,
+    patch: Partial<BoardElement>,
+    origin: string = HUMAN_ORIGIN,
+    actorRole: RoomRole = this.role
+  ): boolean {
+    const existing = this.elementsMap.get(id);
+    if (!existing) return false;
+    if (!canRoleMutateElement(actorRole, existing, "update")) return false;
+    this.doc.transact(() => {
+      this.elementsMap.set(id, { ...existing, ...patch, updatedAt: Date.now() });
+      this.metaMap.set("updatedAt", Date.now());
+    }, origin);
+    return true;
+  }
+
+  deleteElement(id: string, origin: string = HUMAN_ORIGIN, actorRole: RoomRole = this.role): boolean {
+    const existing = this.elementsMap.get(id);
+    if (!existing) return false;
+    if (!canRoleMutateElement(actorRole, existing, "delete")) return false;
+    this.doc.transact(() => {
+      this.elementsMap.delete(id);
+      this.metaMap.set("updatedAt", Date.now());
+    }, origin);
+    return true;
+  }
+
+  commitProposalGroup(groupId: string): number {
+    let count = 0;
+    this.doc.transact(() => {
+      this.elementsMap.forEach((el, key) => {
+        if (el.proposalGroupId === groupId && el.layer === "draft") {
+          this.elementsMap.set(key, {
+            ...el,
+            layer: "committed",
+            proposalGroupId: undefined,
+            updatedAt: Date.now()
+          });
+          count++;
+        }
+      });
+    }, HUMAN_ORIGIN);
+    return count;
+  }
+
+  discardProposalGroup(groupId: string): number {
+    const toDelete: string[] = [];
+    this.elementsMap.forEach((el, key) => {
+      if (el.proposalGroupId === groupId && el.layer === "draft") {
+        toDelete.push(key);
+      }
+    });
+    this.doc.transact(() => {
+      for (const id of toDelete) this.elementsMap.delete(id);
+    }, HUMAN_ORIGIN);
+    return toDelete.length;
+  }
+
+  getProposalGroups(): ProposalGroupSummary[] {
+    const groups = new Map<string, BoardElement[]>();
+    this.elementsMap.forEach((el) => {
+      if (el.layer === "draft" && el.proposalGroupId) {
+        const list = groups.get(el.proposalGroupId) ?? [];
+        list.push(el);
+        groups.set(el.proposalGroupId, list);
+      }
+    });
+    const out: ProposalGroupSummary[] = [];
+    for (const [groupId, els] of groups.entries()) {
+      const box = unionRects(els.map(elementToRect));
+      out.push({
+        groupId,
+        summary: String((els[0]?.meta?.proposalSummary as string | undefined) ?? "Proposed update"),
+        elementIds: els.map((e) => e.id),
+        bbox: [box.x, box.y, box.x + box.w, box.y + box.h]
+      });
+    }
+    return out;
+  }
+
+  addMemory(entry: MemoryEntry, origin: string = AI_ORIGIN): void {
+    this.doc.transact(() => {
+      this.memoryMap.set(entry.id, entry);
+    }, origin);
+  }
+
+  getMemory(): MemoryEntry[] {
+    const out: MemoryEntry[] = [];
+    this.memoryMap.forEach((v) => out.push(v));
+    out.sort((a, b) => a.createdAt - b.createdAt);
+    return out;
+  }
+
+  removeMemory(id: string): void {
+    this.doc.transact(() => {
+      this.memoryMap.delete(id);
+    }, HUMAN_ORIGIN);
+  }
+
+  undo(): void {
+    this.undoManager.undo();
+  }
+
+  redo(): void {
+    this.undoManager.redo();
+  }
+
+  canUndo(): boolean {
+    return this.undoManager.undoStack.length > 0;
+  }
+
+  canRedo(): boolean {
+    return this.undoManager.redoStack.length > 0;
+  }
+
+  exportSnapshot(): Uint8Array {
+    return Y.encodeStateAsUpdate(this.doc);
+  }
+
+  applySnapshot(update: Uint8Array): void {
+    Y.applyUpdate(this.doc, update, HUMAN_ORIGIN);
+  }
+
+  toSceneGraph(): SceneGraph {
+    const meta = this.getMeta();
+    const els = this.getElements();
+    const nodes = els
+      .filter((e) => e.type !== "arrow" && e.type !== "line")
+      .map((e) => ({
+        id: e.id,
+        type: e.type,
+        text: e.text,
+        semanticRole: e.semanticRole,
+        layer: e.layer,
+        author: e.author.kind,
+        locked: e.locked,
+        bbox: [Math.round(e.x), Math.round(e.y), Math.round(e.x + e.w), Math.round(e.y + e.h)] as [
+          number,
+          number,
+          number,
+          number
+        ],
+        parentFrameId: e.parentFrameId,
+        proposalGroupId: e.proposalGroupId
+      }));
+    const edges = els
+      .filter((e) => e.type === "arrow" || e.type === "line")
+      .map((e) => ({
+        id: e.id,
+        fromId: e.from?.elementId,
+        toId: e.to?.elementId,
+        label: e.text,
+        layer: e.layer
+      }));
+    const pendingProposals = this.getProposalGroups().map((g) => ({
+      groupId: g.groupId,
+      elementIds: g.elementIds
+    }));
+    return {
+      boardId: meta.id,
+      title: meta.title,
+      nodeCount: nodes.length,
+      nodes,
+      edges,
+      pendingProposals,
+      capturedAt: Date.now()
+    };
+  }
+
+  destroy(): void {
+    this.persistence?.destroy();
+    this.undoManager.destroy();
+    this.doc.destroy();
+  }
+}
