@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, ClipboardCopy, KeyRound, Play } from "lucide-react";
+import { Check, ClipboardCopy, KeyRound, Play, Volume2 } from "lucide-react";
+import { PcmPlaybackQueue } from "@coframe/ai-core";
 import type { PlatformBridge } from "@coframe/platform";
 import {
   GEMINI_LIVE_PRESET_VOICES,
@@ -9,10 +10,13 @@ import {
 import type { ProviderId } from "@coframe/schema";
 import { ApiKeyRow } from "./ApiKeyRow";
 
+export type SearchProviderChoice = "free" | "tavily" | "brave" | "exa" | "serper";
+
 export interface LiveVoicePrefs {
   geminiVoice: string;
   openaiVoice: string;
   thinkingLevel: "minimal" | "low" | "medium" | "high";
+  searchProvider: SearchProviderChoice;
 }
 
 interface ProviderSettingsViewProps {
@@ -257,6 +261,85 @@ export function ProviderSettingsView({
                 <option value="high">High (Deep reasoning)</option>
               </select>
             </label>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 2 }}>
+            <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+              Confirm speaker output works without using API quota:
+            </span>
+            <button
+              type="button"
+              className="pill-btn"
+              onClick={() => {
+                const q = new PcmPlaybackQueue();
+                const ok = q.playTestChime();
+                onStatus(ok ? "Played speaker test chime — if silent, check system/tab volume" : "WebAudio unavailable in this browser");
+                setTimeout(() => void q.close(), 650);
+              }}
+            >
+              <Volume2 size={12} aria-hidden="true" style={{ marginRight: 4, verticalAlign: "-1px" }} />
+              Test Speaker
+            </button>
+          </div>
+
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10, marginTop: 4, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <strong style={{ fontSize: 12.5 }}>Web Search</strong>
+              <span className="status-pill sync">
+                {voicePrefs.searchProvider === "free" ? "Free built-in" : `${voicePrefs.searchProvider} key`}
+              </span>
+            </div>
+            <label style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+              Search Engine (free by default, optional paid key for richer results)
+              <select
+                className="field-select"
+                style={{ marginTop: 4 }}
+                value={voicePrefs.searchProvider}
+                onChange={(e) =>
+                  onVoicePrefsChange({
+                    ...voicePrefs,
+                    searchProvider: e.target.value as SearchProviderChoice
+                  })
+                }
+              >
+                <option value="free">Free Built-in (DuckDuckGo — no API key)</option>
+                <option value="tavily">Tavily Search (paid API key)</option>
+                <option value="brave">Brave Search (paid API key)</option>
+                <option value="exa">Exa Semantic Search (paid API key)</option>
+                <option value="serper">Serper Google Search (paid API key)</option>
+              </select>
+            </label>
+            {voicePrefs.searchProvider === "tavily" && (
+              <ApiKeyRow
+                secretKey="tavily_api_key"
+                label="Tavily API key"
+                placeholder="Paste tvly-..."
+                platform={platform}
+              />
+            )}
+            {voicePrefs.searchProvider === "brave" && (
+              <ApiKeyRow
+                secretKey="brave_api_key"
+                label="Brave Search API key"
+                placeholder="Paste BSA..."
+                platform={platform}
+              />
+            )}
+            {voicePrefs.searchProvider === "exa" && (
+              <ApiKeyRow
+                secretKey="exa_api_key"
+                label="Exa API key"
+                placeholder="Paste Exa API key..."
+                platform={platform}
+              />
+            )}
+            {voicePrefs.searchProvider === "serper" && (
+              <ApiKeyRow
+                secretKey="serper_api_key"
+                label="Serper API key"
+                placeholder="Paste Serper API key..."
+                platform={platform}
+              />
+            )}
           </div>
         </section>
       )}

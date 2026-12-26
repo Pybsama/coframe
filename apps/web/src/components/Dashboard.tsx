@@ -15,11 +15,12 @@ import {
   Upload
 } from "lucide-react";
 import type { BoardListEntry } from "@coframe/canvas-engine";
-import { BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
 import type { PlatformBridge } from "@coframe/platform";
 import type { ModularPipelineConfig } from "@coframe/providers";
-import type { BoardTheme, GridStyle, ModeId, ProviderId, RenderStyle } from "@coframe/schema";
+import type { BoardTemplateId, BoardTheme, GridStyle, ModeId, ProviderId, RenderStyle } from "@coframe/schema";
 import { ProviderSettingsView, type LiveVoicePrefs } from "./ProviderSettingsView";
+import { BrandMark } from "./BrandMark";
 import type { AiEtiquette } from "./SettingsModal";
 
 export type DashboardTab = "boards" | "keys" | "mcp" | "settings";
@@ -39,7 +40,7 @@ interface DashboardProps {
   collabConnected: boolean;
   sseConnected: boolean;
   onOpenBoard: (id: string) => void;
-  onCreateBoard: (title: string, modeId: ModeId, template: "blank" | "raft" | "system-design" | "workshop") => void;
+  onCreateBoard: (title: string, modeId: ModeId, template: BoardTemplateId) => void;
   onRenameBoard: (id: string, title: string) => void;
   onDuplicateBoard: (id: string) => void;
   onExportBoard: (id: string) => void;
@@ -85,8 +86,14 @@ export function Dashboard({
 }: DashboardProps) {
   const [tab, setTab] = useState<DashboardTab>("boards");
   const [query, setQuery] = useState("");
+  const [templateCat, setTemplateCat] = useState<"All" | "Work & Planning" | "Learning" | "Kids & Fun">("All");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+
+  const visibleTemplates =
+    templateCat === "All"
+      ? BOARD_TEMPLATE_CATALOG
+      : BOARD_TEMPLATE_CATALOG.filter((t) => t.category === templateCat);
 
   const filtered = boards.filter((b) =>
     b.title.toLowerCase().includes(query.trim().toLowerCase()) ||
@@ -104,7 +111,7 @@ export function Dashboard({
     <div className="dash-shell">
       <aside className="dash-sidebar" aria-label="Dashboard navigation">
         <div className="dash-brand">
-          <span className="brand-mark" aria-hidden="true">C</span>
+          <BrandMark size={34} />
           <div>
             <div style={{ fontFamily: "var(--font-ui)", fontWeight: 700, fontSize: 15 }}>Coframe</div>
             <div style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>Voice AI Studio</div>
@@ -173,27 +180,37 @@ export function Dashboard({
             </div>
 
             <section aria-label="Start from template">
-              <div className="drawer-section-label">Quick Start</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+                <div className="drawer-section-label" style={{ margin: 0 }}>Quick Start Templates</div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }} role="tablist" aria-label="Template categories">
+                  {(["All", "Work & Planning", "Learning", "Kids & Fun"] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={templateCat === cat}
+                      className={`pill-btn ${templateCat === cat ? "accept" : ""}`}
+                      style={{ fontSize: 11.5, padding: "3px 9px" }}
+                      onClick={() => setTemplateCat(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="dash-template-grid">
-                {(
-                  [
-                    ["blank", "Blank Whiteboard", "co-thinker", "Clean open canvas for drawing & live voice"],
-                    ["raft", "Raft Consensus Study", "tutor", "Interactive distributed systems lesson"],
-                    ["system-design", "System Design", "architect", "Gateway, CRDT cluster, Redis & Postgres"],
-                    ["workshop", "Team Workshop", "facilitator", "Ideas, risks & next-actions board"]
-                  ] as const
-                ).map(([tpl, title, mode, desc]) => (
+                {visibleTemplates.map((tpl) => (
                   <button
-                    key={tpl}
+                    key={tpl.id}
                     type="button"
                     className="dash-template-card"
-                    onClick={() => onCreateBoard(tpl === "blank" ? "Untitled Board" : title, mode, tpl)}
+                    onClick={() => onCreateBoard(tpl.id === "blank" ? "Untitled Board" : tpl.title, tpl.modeId, tpl.id)}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <strong>{title}</strong>
-                      <span className="status-pill byok">{BUILTIN_MODE_PACKS[mode].name}</span>
+                      <strong>{tpl.title}</strong>
+                      <span className="status-pill byok">{BUILTIN_MODE_PACKS[tpl.modeId].name}</span>
                     </div>
-                    <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>{desc}</span>
+                    <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>{tpl.description}</span>
                   </button>
                 ))}
               </div>

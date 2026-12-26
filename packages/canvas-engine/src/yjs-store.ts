@@ -163,6 +163,56 @@ export class BoardStore {
     return true;
   }
 
+  /**
+   * Removes every AI/external element created during a single `turnEpoch` in one atomic Undo-able transaction
+   * (powers the one-click "Undo Last AI Turn" button without ever touching human sketches).
+   */
+  undoAiTurn(turnEpoch?: number): number {
+    const aiElements: BoardElement[] = [];
+    this.elementsMap.forEach((el) => {
+      if ((el.author.kind === "ai" || el.author.kind === "external_agent") && !el.locked && el.turnEpoch !== undefined) {
+        aiElements.push(el);
+      }
+    });
+    if (aiElements.length === 0) return 0;
+    const targetEpoch = turnEpoch ?? Math.max(...aiElements.map((e) => e.turnEpoch ?? 0));
+    const toRemove = aiElements.filter((e) => e.turnEpoch === targetEpoch).map((e) => e.id);
+    if (toRemove.length === 0) return 0;
+    this.doc.transact(() => {
+      for (const id of toRemove) this.elementsMap.delete(id);
+      this.metaMap.set("updatedAt", Date.now());
+    }, HUMAN_ORIGIN);
+    return toRemove.length;
+  }
+
+  /**
+   * Atomically applies a batch of node positions & re-routed arrows (used by Auto-Tidy, fully Undo-able).
+   */
+  applyLayoutBatch(
+    movedNodes: Array<{ id: string; x: number; y: number }>,
+    reroutedEdges: Array<{ id: string; points: Array<{ x: number; y: number }>; x: number; y: number; w: number; h: number }>,
+    origin: string = HUMAN_ORIGIN
+  ): number {
+    let changed = 0;
+    const now = Date.now();
+    this.doc.transact(() => {
+      for (const m of movedNodes) {
+        const el = this.elementsMap.get(m.id);
+        if (!el || el.locked) continue;
+        this.elementsMap.set(m.id, { ...el, x: m.x, y: m.y, updatedAt: now });
+        changed++;
+      }
+      for (const e of reroutedEdges) {
+        const el = this.elementsMap.get(e.id);
+        if (!el) continue;
+        this.elementsMap.set(e.id, { ...el, points: e.points, x: e.x, y: e.y, w: e.w, h: e.h, updatedAt: now });
+        changed++;
+      }
+      if (changed > 0) this.metaMap.set("updatedAt", now);
+    }, origin);
+    return changed;
+  }
+
   commitProposalGroup(groupId: string): number {
     let count = 0;
     this.doc.transact(() => {

@@ -8,16 +8,20 @@ import {
   Loader2,
   Mic,
   PencilRuler,
+  Play,
   Plus,
   Send,
   Square,
   Trash2,
+  Undo2,
   Volume2,
   VolumeX,
   X
 } from "lucide-react";
 import { BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
+import type { SourceItem } from "@coframe/ai-core";
 import type { CaptionEntry, MemoryEntry, ModeId, ProviderId } from "@coframe/schema";
+import { SourcesPanel } from "./SourcesPanel";
 
 export interface AiTraceItem {
   id: string;
@@ -37,7 +41,9 @@ interface TeammateDrawerProps {
   aiStateLabel: string;
   visionEnabled: boolean;
   modeId: ModeId;
+  responseStyle: "concise" | "balanced" | "deep";
   providerId: ProviderId;
+  hasBoardElements: boolean;
   captions: CaptionEntry[];
   trace: AiTraceItem[];
   memory: MemoryEntry[];
@@ -48,12 +54,22 @@ interface TeammateDrawerProps {
   onToggleVision: () => void;
   onInterrupt: () => void;
   onModeChange: (m: ModeId) => void;
+  onResponseStyleChange: (s: "concise" | "balanced" | "deep") => void;
+  onWalkThroughBoard: () => void;
   onSendMessage: (text: string) => void;
   onFocusElement: (elementId: string) => void;
+  onHighlightCaption: (transcriptId: string) => void;
+  onUndoLastAiTurn: () => void;
+  captionLinks: Record<string, string[]>;
   onTriggerCheckpoint: () => void;
   onSubmitCheckpoint: () => void;
   onAddMemory: (kind: MemoryEntry["kind"], text: string) => void;
   onDeleteMemory: (id: string) => void;
+  sources: SourceItem[];
+  onAddSources: (items: SourceItem[]) => void;
+  onRemoveSource: (id: string) => void;
+  onInsertImageToBoard?: (dataUrl: string, name: string) => void;
+  onStatus: (msg: string) => void;
 }
 
 export function TeammateDrawer({
@@ -67,7 +83,9 @@ export function TeammateDrawer({
   aiStateLabel,
   visionEnabled,
   modeId,
+  responseStyle,
   providerId,
+  hasBoardElements,
   captions,
   trace,
   memory,
@@ -78,13 +96,24 @@ export function TeammateDrawer({
   onToggleVision,
   onInterrupt,
   onModeChange,
+  onResponseStyleChange,
+  onWalkThroughBoard,
   onSendMessage,
   onFocusElement,
+  onHighlightCaption,
+  onUndoLastAiTurn,
+  captionLinks,
   onTriggerCheckpoint,
   onSubmitCheckpoint,
   onAddMemory,
-  onDeleteMemory
+  onDeleteMemory,
+  sources,
+  onAddSources,
+  onRemoveSource,
+  onInsertImageToBoard,
+  onStatus
 }: TeammateDrawerProps) {
+  const [activeTab, setActiveTab] = useState<"chat" | "sources">("chat");
   const [prompt, setPrompt] = useState("");
   const [newMem, setNewMem] = useState("");
   const [newMemKind, setNewMemKind] = useState<MemoryEntry["kind"]>("decision");
@@ -222,19 +251,80 @@ export function TeammateDrawer({
         </div>
       )}
 
+      <div className="drawer-tabs" role="tablist" aria-label="Teammate panel sections">
+        <button
+          type="button"
+          role="tab"
+          id="drawer-tab-chat"
+          aria-selected={activeTab === "chat"}
+          className="drawer-tab"
+          onClick={() => setActiveTab("chat")}
+        >
+          Chat &amp; Notes
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="drawer-tab-sources"
+          aria-selected={activeTab === "sources"}
+          className="drawer-tab"
+          onClick={() => setActiveTab("sources")}
+        >
+          Sources{sources.length > 0 ? ` (${sources.length})` : ""}
+        </button>
+      </div>
+
+      {activeTab === "sources" ? (
+        <div role="tabpanel" aria-labelledby="drawer-tab-sources" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <SourcesPanel
+            sources={sources}
+            onAddSources={onAddSources}
+            onRemoveSource={onRemoveSource}
+            onInsertImageToBoard={onInsertImageToBoard}
+            onStatus={onStatus}
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-labelledby="drawer-tab-chat" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div>
         <div className="drawer-section-label">Teammate Mode</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
-          {(["tutor", "architect", "facilitator", "co-thinker"] as const).map((id) => (
+          {(["tutor", "architect", "facilitator", "co-thinker", "explorer"] as const).map((id) => (
             <button
               key={id}
               type="button"
               aria-pressed={modeId === id}
               className="mode-btn"
-              style={{ border: "1px solid var(--border)", textAlign: "center", padding: "5px 8px" }}
+              style={{
+                border: "1px solid var(--border)",
+                textAlign: "center",
+                padding: "5px 8px",
+                ...(id === "explorer" ? { gridColumn: "1 / -1" } : {})
+              }}
               onClick={() => onModeChange(id)}
             >
               {BUILTIN_MODE_PACKS[id].name}
+            </button>
+          ))}
+        </div>
+        <div className="drawer-section-label" style={{ marginTop: 8 }}>Explanation Depth</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 5 }}>
+          {(
+            [
+              ["concise", "Quick"],
+              ["balanced", "Full"],
+              ["deep", "Deep"]
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={responseStyle === id}
+              className="mode-btn"
+              style={{ border: "1px solid var(--border)", textAlign: "center", padding: "4px 6px", fontSize: 11.5 }}
+              onClick={() => onResponseStyleChange(id)}
+            >
+              {label}
             </button>
           ))}
         </div>
@@ -252,18 +342,31 @@ export function TeammateDrawer({
               No conversation yet — click Start Voice or type below.
             </span>
           ) : (
-            captions.map((c) => (
-              <div key={c.transcriptId} className="caption-row">
-                <span className={`caption-source ${c.source}`}>{c.source === "user" ? "You:" : "AI:"}</span>
-                <span className="caption-text">{c.text}</span>
-              </div>
-            ))
+            captions.map((c) => {
+              const linkedIds = captionLinks[c.transcriptId] ?? [];
+              return (
+                <div
+                  key={c.transcriptId}
+                  className={`caption-row${linkedIds.length > 0 ? " linked" : ""}`}
+                  onClick={() => linkedIds.length > 0 && onHighlightCaption(c.transcriptId)}
+                  title={linkedIds.length > 0 ? `Click to highlight ${linkedIds.length} drawing(s) from this moment` : undefined}
+                >
+                  <span className={`caption-source ${c.source}`}>{c.source === "user" ? "You:" : "AI:"}</span>
+                  <span className="caption-text">
+                    {c.text}
+                    {linkedIds.length > 0 && (
+                      <span className="caption-link-badge">{linkedIds.length} ↗</span>
+                    )}
+                  </span>
+                </div>
+              );
+            })
           )}
         </div>
         <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
           <input
             className="field-input"
-            placeholder="Ask AI to explain or draw…"
+            placeholder="Ask AI to explain a topic or draw a diagram…"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
@@ -297,8 +400,19 @@ export function TeammateDrawer({
 
       {trace.length > 0 && (
         <div>
-          <div className="drawer-section-label" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Activity size={12} aria-hidden="true" /> How AI Drew This ({trace.length})
+          <div className="drawer-section-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 5 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <Activity size={12} aria-hidden="true" /> How AI Drew This ({trace.length})
+            </span>
+            <button
+              type="button"
+              className="pill-btn"
+              style={{ padding: "2px 7px", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
+              title="Undo the last AI drawing turn without touching your sketches"
+              onClick={onUndoLastAiTurn}
+            >
+              <Undo2 size={11} aria-hidden="true" /> Undo AI
+            </button>
           </div>
           <div className="provider-row" style={{ gap: 4, padding: "6px 8px", maxHeight: 130, overflowY: "auto" }}>
             {trace.slice(-8).map((item) => (
@@ -333,10 +447,24 @@ export function TeammateDrawer({
           </button>
         </div>
       ) : (
-        <button type="button" className="drawer-cta" onClick={onTriggerCheckpoint}>
-          <PencilRuler size={15} aria-hidden="true" />
-          Your turn to draw
-        </button>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button type="button" className="drawer-cta" style={{ flex: 1 }} onClick={onTriggerCheckpoint}>
+            <PencilRuler size={15} aria-hidden="true" />
+            Your turn to draw
+          </button>
+          {hasBoardElements && (
+            <button
+              type="button"
+              className="drawer-cta secondary"
+              disabled={aiBusy}
+              title="Ask AI to spotlight and trace the current diagram step by step"
+              onClick={onWalkThroughBoard}
+            >
+              <Play size={14} aria-hidden="true" />
+              Walk through
+            </button>
+          )}
+        </div>
       )}
 
       <div>
@@ -414,6 +542,8 @@ export function TeammateDrawer({
           </button>
         </div>
       </div>
+        </div>
+      )}
     </aside>
   );
 }

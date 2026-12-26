@@ -1,7 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
-import { serve } from "@hono/node-server";
+import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
@@ -9,11 +10,16 @@ import { Server as HocuspocusServer } from "@hocuspocus/server";
 import * as Y from "yjs";
 import { COFRAME_TOOL_DECLARATIONS, MODE_SYSTEM_PROMPTS } from "@coframe/ai-core";
 import { handleMcpRpc } from "@coframe/mcp-server";
-import { BoardActionSchema, type ModeId, type RoomRole } from "@coframe/schema";
+import { BoardActionSchema, RoomRoleSchema, type ModeId, type RoomRole } from "@coframe/schema";
 import { RoomHub } from "./room-hub.js";
+import { fetchSafeUrlText, runWebSearch, validatePublicUrl, type SearchProviderId } from "./web-tools.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
-const COLLAB_PORT = Number(process.env.COLLAB_PORT ?? PORT + 1);
+const SINGLE_PORT_COLLAB = process.env.SINGLE_PORT_COLLAB !== "false";
+const COLLAB_PORT = SINGLE_PORT_COLLAB ? PORT : Number(process.env.COLLAB_PORT ?? PORT + 1);
+const REQUIRE_AUTH = process.env.COFRAME_REQUIRE_AUTH === "true";
+const ADMIN_KEY = process.env.COFRAME_ADMIN_KEY?.trim() || "";
+const ALLOW_LOCAL_MCP = process.env.COFRAME_ALLOW_LOCAL_MCP === "true";
 const ALLOWED_ORIGINS = new Set(
   (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8787")
     .split(",")
@@ -24,12 +30,68 @@ const ALLOWED_ORIGINS = new Set(
 const hub = new RoomHub();
 const app = new Hono();
 
-// Lightweight sliding-window per-IP rate limiter (180 req/min on API, skips SSE streams)
+function isAdminAuthorized(header: string | undefined): boolean {
+  if (!ADMIN_KEY || !header) return false;
+  const raw = header.replace(/^Bearer\s+/i, "").trim();
+  const a = Buffer.from(raw);
+  const b = Buffer.from(ADMIN_KEY);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function authorizeRoomAccess(
+  bearer: string | undefined,
+  roomId: string | undefined,
+  minAccess: "read" | "write" | "admin"
+): { ok: true; role: RoomRole; label: string; peerId: string } | { ok: false; status: 401 | 403; error: string } {
+  if (isAdminAuthorized(bearer)) {
+    return { ok: true, role: "owner", label: "Server Admin", peerId: "admin" };
+  }
+  const tokenRec = hub.resolveToken(bearer);
+  if (bearer && !tokenRec) {
+    return { ok: false, status: 401, error: "Invalid or expired bearer token." };
+  }
+  if (tokenRec) {
+    if (roomId && tokenRec.roomId !== roomId && tokenRec.roomId !== "*") {
+      return { ok: false, status: 403, error: "Token is not scoped to this room." };
+    }
+    if (minAccess === "admin" && tokenRec.role !== "owner" && tokenRec.role !== "facilitator") {
+      return { ok: false, status: 403, error: "Owner or facilitator token required." };
+    }
+    if (minAccess === "write" && tokenRec.role === "viewer") {
+      return { ok: false, status: 403, error: "Viewer tokens are read-only." };
+    }
+    return {
+      ok: true,
+      role: tokenRec.role,
+      label: tokenRec.label,
+      peerId: `tok_${tokenRec.id}`
+    };
+  }
+  if (REQUIRE_AUTH) {
+    return { ok: false, status: 401, error: "Authentication required. Provide a valid Bearer token." };
+  }
+  return { ok: true, role: minAccess === "read" ? "viewer" : "collaborator", label: "Local Client", peerId: "local" };
+}
+
+function sanitizeRoomId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "main";
+}
+
+// Lightweight sliding-window per-IP rate limiter (180 req/min on API) with bounded eviction
 const rateBuckets = new Map<string, number[]>();
+let lastRateSweep = Date.now();
 app.use("/api/*", async (c, next) => {
   if (c.req.path.endsWith("/events") || c.req.path === "/api/health") return next();
   const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local";
   const now = Date.now();
+  if (now - lastRateSweep > 60_000 || rateBuckets.size > 500) {
+    lastRateSweep = now;
+    for (const [k, stamps] of rateBuckets.entries()) {
+      const alive = stamps.filter((t) => now - t < 60_000);
+      if (alive.length === 0) rateBuckets.delete(k);
+      else rateBuckets.set(k, alive);
+    }
+  }
   const recent = (rateBuckets.get(ip) ?? []).filter((t) => now - t < 60_000);
   if (recent.length >= 180) {
     return c.json({ error: "Rate limit exceeded. Retry in a moment." }, 429);
@@ -44,7 +106,15 @@ app.use(
   cors({
     origin: (origin) => (ALLOWED_ORIGINS.has(origin) ? origin : ""),
     allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Coframe-Provider-Key", "X-Coframe-Room", "X-Coframe-Agent-Name"]
+    allowHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Coframe-Provider-Key",
+      "X-Coframe-Search-Key",
+      "X-Coframe-Search-Provider",
+      "X-Coframe-Room",
+      "X-Coframe-Agent-Name"
+    ]
   })
 );
 
@@ -61,8 +131,11 @@ app.get("/api/health", (c) =>
   c.json({
     ok: true,
     service: "coframe-server",
-    version: "0.1.0",
+    version: "0.3.0",
     collabPort: COLLAB_PORT,
+    collabPath: SINGLE_PORT_COLLAB ? "/collab" : undefined,
+    singlePortCollab: SINGLE_PORT_COLLAB,
+    authRequired: REQUIRE_AUTH,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
     openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
     rooms: hub.listRooms().length,
@@ -70,34 +143,67 @@ app.get("/api/health", (c) =>
   })
 );
 
-// Room management & scoped bearer tokens
-app.get("/api/rooms", (c) => c.json({ rooms: hub.listRooms() }));
+// Room management & scoped bearer tokens (hashed on disk, TTL + revocation supported)
+app.get("/api/rooms", (c) => {
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), undefined, "admin");
+  if (!auth.ok && REQUIRE_AUTH) return c.json({ error: auth.error }, auth.status);
+  return c.json({ rooms: hub.listRooms() });
+});
 
 app.post("/api/rooms", async (c) => {
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), undefined, "write");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const body = (await c.req.json().catch(() => ({}))) as { id?: string; title?: string };
-  const roomId = body.id || `room_${Math.random().toString(36).slice(2, 10)}`;
+  const roomId = sanitizeRoomId(body.id || `room_${Math.random().toString(36).slice(2, 10)}`);
   const store = hub.getOrCreateRoom(roomId);
   if (body.title) store.updateMeta({ title: body.title });
   return c.json({ id: roomId, meta: store.getMeta() });
 });
 
 app.get("/api/rooms/:roomId/scene", async (c) => {
-  const scene = await hub.getScene(c.req.param("roomId"));
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "read");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  const scene = await hub.getScene(roomId);
   return c.json(scene);
 });
 
+app.get("/api/rooms/:roomId/tokens", (c) => {
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "admin");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  return c.json({ tokens: hub.listTokens(roomId) });
+});
+
 app.post("/api/rooms/:roomId/tokens", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { role?: RoomRole; label?: string };
-  const role: RoomRole = body.role ?? "collaborator";
-  const rec = hub.mintToken(c.req.param("roomId"), role, body.label ?? "External Agent");
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "admin");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  const body = (await c.req.json().catch(() => ({}))) as { role?: RoomRole; label?: string; ttlHours?: number };
+  const parsedRole = RoomRoleSchema.safeParse(body.role ?? "collaborator");
+  const role: RoomRole = parsedRole.success ? parsedRole.data : "collaborator";
+  const ttlMs =
+    typeof body.ttlHours === "number" && Number.isFinite(body.ttlHours) && body.ttlHours > 0
+      ? Math.min(24 * 365, body.ttlHours) * 3_600_000
+      : undefined;
+  const rec = hub.mintToken(roomId, role, body.label ?? "External Agent", { ttlMs });
   return c.json(rec);
 });
 
+app.delete("/api/rooms/:roomId/tokens/:tokenId", (c) => {
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "admin");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  const revoked = hub.revokeToken(c.req.param("tokenId"), roomId);
+  if (!revoked) return c.json({ error: "Token not found." }, 404);
+  return c.json({ ok: true });
+});
+
 app.post("/api/rooms/:roomId/actions", async (c) => {
-  const roomId = c.req.param("roomId");
-  const auth = hub.resolveToken(c.req.header("Authorization"));
-  const role: RoomRole = auth ? auth.role : "collaborator";
-  const actorName = auth?.label ?? c.req.header("X-Coframe-Agent-Name") ?? "API Agent";
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "write");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+  const actorName = auth.label !== "Local Client" ? auth.label : (c.req.header("X-Coframe-Agent-Name") ?? "API Agent");
   const body = (await c.req.json().catch(() => ({}))) as { actions?: unknown[]; actorName?: string };
   if (!Array.isArray(body.actions)) return c.json({ error: "actions array required" }, 400);
 
@@ -112,7 +218,7 @@ app.post("/api/rooms/:roomId/actions", async (c) => {
       await hub.applyAction(roomId, parsed.data, {
         peerId: `api_${actorName.toLowerCase().replace(/\W+/g, "_")}`,
         name: body.actorName ?? actorName,
-        role
+        role: auth.role
       })
     );
   }
@@ -121,7 +227,10 @@ app.post("/api/rooms/:roomId/actions", async (c) => {
 
 // Live SSE stream so connected browser tabs watch MCP / Claude Code / Agent SDK actions animate live!
 app.get("/api/rooms/:roomId/events", (c) => {
-  const roomId = c.req.param("roomId");
+  const roomId = sanitizeRoomId(c.req.param("roomId"));
+  const authHeader = c.req.header("Authorization") ?? (c.req.query("token") ? `Bearer ${c.req.query("token")}` : undefined);
+  const auth = authorizeRoomAccess(authHeader, roomId, "read");
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   return streamSSE(c, async (stream) => {
     await stream.writeSSE({ event: "connected", data: JSON.stringify({ roomId, ts: Date.now() }) });
     const unsub = hub.subscribe(roomId, (ev) => {
@@ -140,8 +249,55 @@ app.get("/api/rooms/:roomId/events", (c) => {
   });
 });
 
-// Outbound MCP Client proxy (connect GitHub, Linear, Notion, or local MCP HTTP servers into Coframe)
+// Web search endpoint: Free DuckDuckGo built-in by default, or optional paid keys (Tavily / Brave / Exa / Serper)
+app.post("/api/search", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { query?: string; provider?: SearchProviderId; limit?: number } | null;
+  if (!body?.query || typeof body.query !== "string") {
+    return c.json({ error: "query string is required" }, 400);
+  }
+  const headerProvider = c.req.header("X-Coframe-Search-Provider") as SearchProviderId | undefined;
+  const rawProvider = headerProvider ?? body.provider ?? "free";
+  const provider: SearchProviderId =
+    rawProvider === "tavily" || rawProvider === "brave" || rawProvider === "exa" || rawProvider === "serper"
+      ? rawProvider
+      : "free";
+  const envKey =
+    provider === "tavily"
+      ? process.env.TAVILY_API_KEY
+      : provider === "brave"
+        ? process.env.BRAVE_SEARCH_API_KEY
+        : provider === "exa"
+          ? process.env.EXA_API_KEY
+          : provider === "serper"
+            ? process.env.SERPER_API_KEY
+            : undefined;
+  const apiKey = c.req.header("X-Coframe-Search-Key") || envKey;
+  try {
+    const out = await runWebSearch(body.query, provider, apiKey, Math.min(10, Math.max(1, body.limit ?? 6)));
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : "Search failed" }, 502);
+  }
+});
+
+// Safe SSRF-guarded link fetcher for Sources panel
+app.post("/api/sources/fetch", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { url?: string } | null;
+  if (!body?.url || typeof body.url !== "string") {
+    return c.json({ error: "url string is required" }, 400);
+  }
+  const result = await fetchSafeUrlText(body.url);
+  if (!result.ok) {
+    return c.json({ error: result.error }, 400);
+  }
+  return c.json(result);
+});
+
+// Outbound MCP Client proxy (connect GitHub, Linear, Notion, or opt-in local MCP HTTP servers into Coframe)
 app.post("/api/mcp-client/rpc", async (c) => {
+  const auth = authorizeRoomAccess(c.req.header("Authorization"), undefined, "write");
+  if (!auth.ok && REQUIRE_AUTH) return c.json({ error: auth.error }, auth.status);
+
   const body = (await c.req.json().catch(() => null)) as {
     serverUrl?: string;
     token?: string;
@@ -151,16 +307,41 @@ app.post("/api/mcp-client/rpc", async (c) => {
   if (!body?.serverUrl || !body.method) {
     return c.json({ error: "serverUrl and method are required" }, 400);
   }
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(body.serverUrl.trim());
+  } catch {
+    return c.json({ error: "Invalid serverUrl." }, 400);
+  }
+  const host = targetUrl.hostname.toLowerCase();
+  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (!(ALLOW_LOCAL_MCP && isLoopback)) {
+    const check = await validatePublicUrl(body.serverUrl);
+    if (!check.ok) {
+      return c.json(
+        { error: `Blocked outbound MCP URL: ${check.reason} (set COFRAME_ALLOW_LOCAL_MCP=true for local MCP servers)` },
+        400
+      );
+    }
+    targetUrl = check.url;
+  }
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
     if (body.token) headers.Authorization = `Bearer ${body.token}`;
-    const res = await fetch(body.serverUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: body.method, params: body.params ?? {} })
-    });
-    const text = await res.text();
-    return c.text(text, res.status as 200);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15_000);
+    try {
+      const res = await fetch(targetUrl.toString(), {
+        method: "POST",
+        headers,
+        signal: ac.signal,
+        body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: body.method, params: body.params ?? {} })
+      });
+      const text = await res.text();
+      return c.text(text, res.status as 200);
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : "Outbound MCP error" }, 502);
   }
@@ -214,9 +395,10 @@ app.post("/api/live/gemini/session", async (c) => {
     });
     if (!createRes.ok) return c.json({ error: (await createRes.text()).slice(0, 400) }, 502);
     const interaction = (await createRes.json()) as { id: string };
+    const cleanInteractionId = interaction.id.trim().replace(/^interactions\//, "");
 
     const tokenRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interaction.id)}/auth_tokens`,
+      `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(cleanInteractionId)}/auth_tokens`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
@@ -224,8 +406,11 @@ app.post("/api/live/gemini/session", async (c) => {
       }
     );
     if (!tokenRes.ok) return c.json({ error: (await tokenRes.text()).slice(0, 400) }, 502);
-    const token = (await tokenRes.json()) as { auth_token: string };
-    return c.json({ interactionId: interaction.id, authToken: token.auth_token, model });
+    const token = (await tokenRes.json()) as { auth_token?: string };
+    if (!token.auth_token) {
+      return c.json({ error: "Gemini auth_tokens endpoint returned no auth_token." }, 502);
+    }
+    return c.json({ interactionId: cleanInteractionId, authToken: token.auth_token, model });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : "Failed to broker Gemini Live session" }, 502);
   }
@@ -302,10 +487,18 @@ app.post("/mcp", async (c) => {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid JSON-RPC request" } }, 400);
   }
 
-  const tokenRec = hub.resolveToken(c.req.header("Authorization"));
-  const roomId = tokenRec?.roomId ?? c.req.header("X-Coframe-Room") ?? "main";
-  const actorName = tokenRec?.label ?? c.req.header("X-Coframe-Agent-Name") ?? "MCP Agent";
-  const role: RoomRole = tokenRec?.role ?? "collaborator";
+  const bearer = c.req.header("Authorization");
+  const tokenRec = hub.resolveToken(bearer);
+  if (bearer && !tokenRec && !isAdminAuthorized(bearer)) {
+    return c.json({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32001, message: "Invalid or expired bearer token" } }, 401);
+  }
+  if (REQUIRE_AUTH && !tokenRec && !isAdminAuthorized(bearer)) {
+    return c.json({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32001, message: "Bearer token required" } }, 401);
+  }
+  const isAdmin = isAdminAuthorized(bearer);
+  const roomId = sanitizeRoomId(tokenRec?.roomId && tokenRec.roomId !== "*" ? tokenRec.roomId : (c.req.header("X-Coframe-Room") ?? "main"));
+  const actorName = isAdmin ? "Server Admin" : (tokenRec?.label ?? c.req.header("X-Coframe-Agent-Name") ?? "MCP Agent");
+  const role: RoomRole = isAdmin ? "owner" : (tokenRec?.role ?? "collaborator");
 
   const response = await handleMcpRpc(rpc, hub, {
     roomId,
@@ -319,14 +512,20 @@ app.post("/mcp", async (c) => {
 app.get("/openapi.json", (c) =>
   c.json({
     openapi: "3.1.0",
-    info: { title: "Coframe Whiteboard API", version: "0.1.0" },
+    info: { title: "Coframe Whiteboard API", version: "0.3.0" },
     paths: {
-      "/api/health": { get: { summary: "Health and configured providers" } },
+      "/api/health": { get: { summary: "Health, single-port WS info, and configured providers" } },
       "/api/rooms": { get: { summary: "List rooms" }, post: { summary: "Create or fetch room" } },
       "/api/rooms/{roomId}/scene": { get: { summary: "Read semantic scene graph" } },
       "/api/rooms/{roomId}/actions": { post: { summary: "Dispatch live animated BoardActions" } },
       "/api/rooms/{roomId}/events": { get: { summary: "SSE live stream of room actions" } },
-      "/api/rooms/{roomId}/tokens": { post: { summary: "Mint scoped RBAC agent token" } },
+      "/api/rooms/{roomId}/tokens": {
+        get: { summary: "List active room token metadata (masked)" },
+        post: { summary: "Mint scoped RBAC agent token with optional TTL" }
+      },
+      "/api/rooms/{roomId}/tokens/{tokenId}": { delete: { summary: "Revoke a room token" } },
+      "/api/search": { post: { summary: "Web search (free default + optional paid provider keys)" } },
+      "/api/sources/fetch": { post: { summary: "SSRF-guarded URL text fetcher for Sources panel" } },
       "/api/live/gemini/session": { post: { summary: "Mint ephemeral Gemini Live WebRTC token" } },
       "/api/live/openai/session": { post: { summary: "Mint ephemeral OpenAI Realtime secret" } },
       "/mcp": { post: { summary: "Stateless Streamable HTTP MCP 2026-07-28 endpoint" } }
@@ -341,23 +540,51 @@ if (fs.existsSync(webDist)) {
   app.get("*", (c) => c.html(fs.readFileSync(path.join(webDist, "index.html"), "utf8")));
 }
 
+const honoRequestListener = getRequestListener(app.fetch);
+
 // Single source of truth: Hocuspocus Yjs rooms load & persist directly through RoomHub (data/<roomId>.yjs)
+// In default single-port mode, HTTP (/api, /mcp, SPA) and WebSocket (/collab) share PORT!
 const collab = HocuspocusServer.configure({
   port: COLLAB_PORT,
+  quiet: true,
+  async onRequest({ request, response }) {
+    if (!SINGLE_PORT_COLLAB) return;
+    await honoRequestListener(request, response);
+    // Reject empty error so Hocuspocus skips its default "OK" body (Hono already responded)
+    return Promise.reject();
+  },
+  async onAuthenticate({ token, documentName, connection }) {
+    const roomId = sanitizeRoomId(documentName);
+    const bearer = token ? `Bearer ${token}` : undefined;
+    const auth = authorizeRoomAccess(bearer, roomId, "read");
+    if (!auth.ok) throw new Error(auth.error);
+    if (auth.role === "viewer") {
+      connection.readOnly = true;
+    }
+    return { role: auth.role, label: auth.label };
+  },
   async onLoadDocument({ documentName, document }) {
-    const bytes = hub.exportRoomBytes(documentName);
+    const bytes = hub.exportRoomBytes(sanitizeRoomId(documentName));
     if (bytes.byteLength > 0) {
       Y.applyUpdate(document, bytes);
     }
   },
   async onStoreDocument({ documentName, document }) {
-    hub.mergeRoomBytes(documentName, Y.encodeStateAsUpdate(document));
+    hub.mergeRoomBytes(sanitizeRoomId(documentName), Y.encodeStateAsUpdate(document));
   }
 });
 
-serve({ fetch: app.fetch, port: PORT }, () => {
-  console.log(`[coframe-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
-});
-void collab.listen().then(() => {
-  console.log(`[coframe-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
-});
+if (SINGLE_PORT_COLLAB) {
+  void collab.listen().then(() => {
+    console.log(
+      `[coframe-server] HTTP + /mcp + SSE + Yjs WS (/collab) listening on http://localhost:${PORT}${REQUIRE_AUTH ? " [AUTH REQUIRED]" : ""}`
+    );
+  });
+} else {
+  serve({ fetch: app.fetch, port: PORT }, () => {
+    console.log(`[coframe-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
+  });
+  void collab.listen().then(() => {
+    console.log(`[coframe-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
+  });
+}

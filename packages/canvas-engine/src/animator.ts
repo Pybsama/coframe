@@ -8,6 +8,7 @@ export interface AnimatedStroke {
   durationMs: number;
   progress: number; // 0..1
   cancelling: boolean;
+  settled?: boolean;
   fadeOpacity: number;
   actorPeerId?: string;
   perimeter: Point[];
@@ -34,6 +35,38 @@ export interface HighlightRing {
   durationMs: number;
 }
 
+export interface EmphasisMark {
+  id: string;
+  kind: "circle" | "underline" | "check" | "cross" | "highlight" | "hint" | "point";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+  label?: string;
+  startedAt: number;
+  durationMs: number;
+}
+
+export interface EdgeWalk {
+  id: string;
+  points: Point[];
+  color: string;
+  label?: string;
+  startedAt: number;
+  durationMs: number;
+}
+
+export interface SpotlightState {
+  targetIds: Set<string>;
+  color: string;
+  label?: string;
+  startedAt: number;
+  durationMs: number;
+}
+
+export type CursorActivity = "idle" | "listening" | "thinking" | "speaking" | "drawing";
+
 export interface LiveCursor {
   peerId: string;
   displayName: string;
@@ -44,8 +77,34 @@ export interface LiveCursor {
   targetX: number;
   targetY: number;
   penDown: boolean;
+  activity?: CursorActivity;
+  audioLevel?: number;
+  trail?: Array<{ x: number; y: number; at: number }>;
   statusLabel?: string;
   updatedAt: number;
+}
+
+/**
+ * Estimates natural human drawing duration scaled by shape perimeter (Fitts-like cadence):
+ * tiny labels sweep briskly (~300ms), cards feel deliberate (~500–700ms), large frames sweep purposefully (~850–1050ms).
+ */
+export function estimateNaturalDrawDuration(el: Pick<BoardElement, "type" | "w" | "h" | "points">, hintMs?: number): number {
+  let length = 0;
+  if ((el.type === "arrow" || el.type === "line" || el.type === "freehand") && el.points && el.points.length >= 2) {
+    for (let i = 0; i < el.points.length - 1; i++) {
+      length += Math.hypot(el.points[i + 1]!.x - el.points[i]!.x, el.points[i + 1]!.y - el.points[i]!.y);
+    }
+    const natural = Math.round(Math.max(280, Math.min(820, 200 + length * 0.62)));
+    return hintMs ? Math.round((natural + hintMs) * 0.5) : natural;
+  }
+  if (el.type === "text") {
+    return Math.round(Math.max(240, Math.min(520, 180 + el.w * 0.85)));
+  }
+  length = el.type === "ellipse" ? Math.PI * (el.w + el.h) * 0.5 : 2 * (el.w + el.h);
+  const minMs = el.type === "frame" ? 640 : 340;
+  const maxMs = el.type === "frame" ? 1100 : 880;
+  const natural = Math.round(Math.max(minMs, Math.min(maxMs, 240 + length * 0.42)));
+  return hintMs ? Math.round(natural * 0.72 + hintMs * 0.28) : natural;
 }
 
 /** Smooth human-like ease-out curve for natural drawing cadence */
@@ -189,7 +248,12 @@ export class AnimationController {
   readonly strokes: AnimatedStroke[] = [];
   readonly lasers: LaserTrail[] = [];
   readonly rings: HighlightRing[] = [];
+  readonly emphasisMarks: EmphasisMark[] = [];
+  readonly edgeWalks: EdgeWalk[] = [];
   readonly cursors = new Map<string, LiveCursor>();
+  spotlight: SpotlightState | null = null;
+  activePenSpeed = 0;
+  activePenDown = false;
 
   addStroke(
     element: BoardElement,
@@ -250,6 +314,83 @@ export class AnimationController {
     });
   }
 
+  addEmphasis(
+    kind: EmphasisMark["kind"],
+    rect: { x: number; y: number; w: number; h: number },
+    color: string,
+    durationMs = 2600,
+    label?: string,
+    now = performance.now()
+  ): void {
+    this.emphasisMarks.push({
+      id: `em_${Math.random().toString(36).slice(2, 8)}`,
+      kind,
+      x: rect.x,
+      y: rect.y,
+      w: rect.w,
+      h: rect.h,
+      color,
+      label,
+      startedAt: now,
+      durationMs
+    });
+  }
+
+  addEdgeWalk(
+    points: Point[],
+    color: string,
+    durationMs = 1800,
+    label?: string,
+    now = performance.now()
+  ): void {
+    if (points.length < 2) return;
+    this.edgeWalks.push({
+      id: `walk_${Math.random().toString(36).slice(2, 8)}`,
+      points,
+      color,
+      label,
+      startedAt: now,
+      durationMs: Math.max(400, durationMs)
+    });
+  }
+
+  setSpotlight(
+    targetIds: string[],
+    color = "#00696D",
+    durationMs = 3400,
+    label?: string,
+    now = performance.now()
+  ): void {
+    if (targetIds.length === 0) {
+      this.spotlight = null;
+      return;
+    }
+    this.spotlight = {
+      targetIds: new Set(targetIds),
+      color,
+      label,
+      startedAt: now,
+      durationMs: Math.max(600, durationMs)
+    };
+  }
+
+  clearSpotlight(): void {
+    this.spotlight = null;
+  }
+
+  setCursorActivity(
+    peerId: string,
+    activity: CursorActivity,
+    statusLabel?: string,
+    audioLevel?: number
+  ): void {
+    const cur = this.cursors.get(peerId);
+    if (!cur) return;
+    cur.activity = activity;
+    if (statusLabel !== undefined) cur.statusLabel = statusLabel;
+    if (audioLevel !== undefined) cur.audioLevel = audioLevel;
+  }
+
   moveCursor(
     peerId: string,
     displayName: string,
@@ -291,18 +432,22 @@ export class AnimationController {
 
   /**
    * Epoch barge-in cancellation:
-   * - If stroke >= 70% complete, snap-complete cleanly into Yjs.
-   * - Otherwise mark cancelling and fade out smoothly over ~120ms.
+   * - If stroke >= 40% complete, snap-complete cleanly into Yjs.
+   * - Otherwise mark cancelling and fade out smoothly over ~120ms, STILL invoking `onComplete()`
+   *   once faded so callers awaiting the stroke (e.g. ActionQueue.drawChain) NEVER deadlock!
    */
   cancelEpoch(turnEpoch: number, commitPartial: (el: BoardElement) => void): void {
     for (const s of this.strokes) {
       if (s.turnEpoch <= turnEpoch && !s.cancelling) {
-        if (s.progress >= 0.7) {
+        if (s.progress >= 0.4) {
           s.progress = 1;
           commitPartial(s.element);
-          s.onComplete();
           s.cancelling = true;
           s.fadeOpacity = 0;
+          if (!s.settled) {
+            s.settled = true;
+            s.onComplete();
+          }
         } else {
           s.cancelling = true;
         }
@@ -317,7 +462,24 @@ export class AnimationController {
   }
 
   hasActiveAnimations(): boolean {
-    return this.strokes.length > 0 || this.lasers.length > 0 || this.rings.length > 0 || this.hasMovingCursor();
+    return (
+      this.strokes.length > 0 ||
+      this.lasers.length > 0 ||
+      this.rings.length > 0 ||
+      this.emphasisMarks.length > 0 ||
+      this.edgeWalks.length > 0 ||
+      this.spotlight !== null ||
+      this.hasSpeakingOrThinkingCursor() ||
+      this.hasMovingCursor()
+    );
+  }
+
+  private hasSpeakingOrThinkingCursor(): boolean {
+    for (const c of this.cursors.values()) {
+      if (c.activity === "speaking" || c.activity === "thinking" || c.activity === "listening") return true;
+      if (c.trail && c.trail.length > 0) return true;
+    }
+    return false;
   }
 
   private hasMovingCursor(): boolean {
@@ -329,6 +491,8 @@ export class AnimationController {
 
   tick(now = performance.now(), dtMs = 16): void {
     const activeDrawingPeers = new Set<string>();
+    let maxSpeed = 0;
+    let anyPenDown = false;
 
     // Advance strokes and lock pen cursor directly to active stroke tip!
     for (let i = this.strokes.length - 1; i >= 0; i--) {
@@ -337,6 +501,11 @@ export class AnimationController {
         s.fadeOpacity -= dtMs / 120;
         if (s.fadeOpacity <= 0) {
           this.strokes.splice(i, 1);
+          // ALWAYS settle the completion callback so drawChain never deadlocks on cancelled strokes!
+          if (!s.settled) {
+            s.settled = true;
+            s.onComplete();
+          }
         }
         continue;
       }
@@ -353,11 +522,20 @@ export class AnimationController {
           cur.penDown = s.progress < (isLineLike ? 0.9 : 0.7);
           cur.statusLabel = isLineLike ? "Connecting" : "Drawing";
           if (cur.penDown) {
+            anyPenDown = true;
+            cur.activity = "drawing";
+            const prevX = cur.x;
+            const prevY = cur.y;
             cur.targetX = tip.x;
             cur.targetY = tip.y;
             // Tight responsive follow while actually drawing ink
             cur.x += (tip.x - cur.x) * 0.72;
             cur.y += (tip.y - cur.y) * 0.72;
+            const stepDist = Math.hypot(cur.x - prevX, cur.y - prevY);
+            maxSpeed = Math.max(maxSpeed, (stepDist / Math.max(1, dtMs)) * 1000);
+            if (!cur.trail) cur.trail = [];
+            cur.trail.push({ x: cur.x, y: cur.y, at: now });
+            if (cur.trail.length > 18) cur.trail.shift();
           } else {
             // Gently glide clear of text while fill & label settle
             cur.targetX = s.element.x + s.element.w + 16;
@@ -369,9 +547,15 @@ export class AnimationController {
       if (raw >= 1) {
         s.progress = 1;
         this.strokes.splice(i, 1);
-        s.onComplete();
+        if (!s.settled) {
+          s.settled = true;
+          s.onComplete();
+        }
       }
     }
+
+    this.activePenSpeed = maxSpeed;
+    this.activePenDown = anyPenDown;
 
     // Expire lasers
     for (let i = this.lasers.length - 1; i >= 0; i--) {
@@ -385,9 +569,29 @@ export class AnimationController {
       if (now - r.startedAt >= r.durationMs) this.rings.splice(i, 1);
     }
 
-    // Glide non-drawing cursors smoothly with organic deceleration
+    // Expire emphasis marks
+    for (let i = this.emphasisMarks.length - 1; i >= 0; i--) {
+      const m = this.emphasisMarks[i]!;
+      if (now - m.startedAt >= m.durationMs) this.emphasisMarks.splice(i, 1);
+    }
+
+    // Expire edge walks
+    for (let i = this.edgeWalks.length - 1; i >= 0; i--) {
+      const w = this.edgeWalks[i]!;
+      if (now - w.startedAt >= w.durationMs) this.edgeWalks.splice(i, 1);
+    }
+
+    // Expire spotlight
+    if (this.spotlight && now - this.spotlight.startedAt >= this.spotlight.durationMs) {
+      this.spotlight = null;
+    }
+
+    // Glide non-drawing cursors smoothly with organic deceleration & trim ink trails
     const factor = 1 - Math.exp(-dtMs / 68);
     for (const c of this.cursors.values()) {
+      if (c.trail && c.trail.length > 0) {
+        c.trail = c.trail.filter((pt) => now - pt.at < 260);
+      }
       if (!activeDrawingPeers.has(c.peerId)) {
         c.penDown = false;
         c.x += (c.targetX - c.x) * factor;

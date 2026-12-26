@@ -11,10 +11,12 @@ interface SettingsModalProps {
   gridStyle: GridStyle;
   defaultStyle: RenderStyle;
   etiquette: AiEtiquette;
+  markerSfxEnabled: boolean;
   onThemeChange: (t: BoardTheme) => void;
   onGridChange: (g: GridStyle) => void;
   onDefaultStyleChange: (s: RenderStyle) => void;
   onEtiquetteChange: (e: AiEtiquette) => void;
+  onMarkerSfxChange: (enabled: boolean) => void;
   onExportPng: () => void;
   onExportSvg: () => void;
   onExportMarkdown: () => void;
@@ -30,10 +32,12 @@ export function SettingsModal({
   gridStyle,
   defaultStyle,
   etiquette,
+  markerSfxEnabled,
   onThemeChange,
   onGridChange,
   onDefaultStyleChange,
   onEtiquetteChange,
+  onMarkerSfxChange,
   onExportPng,
   onExportSvg,
   onExportMarkdown,
@@ -110,6 +114,19 @@ export function SettingsModal({
               <option value="ask_only">Ask AI Only (Quiet)</option>
             </select>
           </label>
+          <label className="provider-row" style={{ gridColumn: "1 / -1", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <div>
+              <strong style={{ fontSize: 12.5, display: "block" }}>Marker &amp; Turn Chime SFX</strong>
+              <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>Subtle synthesized felt-tip pen sound &amp; soft chime when it&apos;s your turn</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={markerSfxEnabled}
+              onChange={(e) => onMarkerSfxChange(e.target.checked)}
+              aria-label="Enable marker and turn chime sound effects"
+              style={{ width: 16, height: 16, accentColor: "var(--secondary)" }}
+            />
+          </label>
         </div>
 
         <div>
@@ -130,7 +147,7 @@ export function SettingsModal({
           </div>
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
             <button type="button" className="drawer-cta secondary" style={{ flex: 1 }} onClick={onImportBundle}>
-              <Upload size={14} aria-hidden="true" /> Import .wb Bundle
+              <Upload size={14} aria-hidden="true" /> Import .wb / .excalidraw
             </button>
             <button type="button" className="drawer-cta secondary" style={{ flex: 1 }} onClick={onClearBoard}>
               <RotateCcw size={14} aria-hidden="true" /> Clear Board

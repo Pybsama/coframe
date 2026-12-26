@@ -1,8 +1,21 @@
 import type { BoardAction, BoardElement, BoardMeta, MemoryEntry } from "@coframe/schema";
 import { exportElementsAsSvg } from "./snapshot.js";
 import { drawBackgroundGrid, drawElement } from "./renderer.js";
-import type { ReplayTimeline } from "./replay.js";
 import { BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
+
+export interface PortableSourceItem {
+  id: string;
+  kind: "file" | "link" | "image" | "note";
+  name: string;
+  url?: string;
+  mimeType: string;
+  sizeBytes: number;
+  charCount: number;
+  excerpt: string;
+  text: string;
+  dataUrl?: string;
+  addedAt: number;
+}
 
 export interface CoframeBundleV1 {
   format: "coframe-bundle";
@@ -11,10 +24,10 @@ export interface CoframeBundleV1 {
   meta: BoardMeta;
   elements: BoardElement[];
   memory: MemoryEntry[];
-  replay?: ReplayTimeline;
+  sources?: PortableSourceItem[];
 }
 
-export function exportPortableBundle(store: BoardStore, replay?: ReplayTimeline): CoframeBundleV1 {
+export function exportPortableBundle(store: BoardStore, sources?: PortableSourceItem[]): CoframeBundleV1 {
   return {
     format: "coframe-bundle",
     version: 1,
@@ -22,11 +35,14 @@ export function exportPortableBundle(store: BoardStore, replay?: ReplayTimeline)
     meta: store.getMeta(),
     elements: store.getElements(),
     memory: store.getMemory(),
-    replay
+    ...(sources && sources.length > 0 ? { sources } : {})
   };
 }
 
-export function importPortableBundle(store: BoardStore, raw: string | CoframeBundleV1): { importedElements: number; replay?: ReplayTimeline } {
+export function importPortableBundle(
+  store: BoardStore,
+  raw: string | CoframeBundleV1
+): { importedElements: number; sources?: PortableSourceItem[] } {
   const bundle = typeof raw === "string" ? (JSON.parse(raw) as CoframeBundleV1) : raw;
   if (bundle.format !== "coframe-bundle" || !Array.isArray(bundle.elements)) {
     throw new Error("Invalid .wb bundle format.");
@@ -56,7 +72,10 @@ export function importPortableBundle(store: BoardStore, raw: string | CoframeBun
     }
   }, HUMAN_ORIGIN);
 
-  return { importedElements: bundle.elements.length, replay: bundle.replay };
+  return {
+    importedElements: bundle.elements.length,
+    ...(Array.isArray(bundle.sources) ? { sources: bundle.sources } : {})
+  };
 }
 
 /**
@@ -234,13 +253,56 @@ export function exportToMarkdown(store: BoardStore): string {
 }
 
 /**
- * Renders the full board to a crisp high-DPI PNG Blob for direct download/sharing.
+ * Generates a print-ready HTML study & planning sheet (save as PDF via browser Print).
  */
-export async function exportBoardPngBytes(store: BoardStore, scale = 2): Promise<Uint8Array> {
+export function exportBoardPrintHtml(store: BoardStore): string {
+  const meta = store.getMeta();
+  const elements = store.getElements();
+  const memory = store.getMemory();
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const svg = exportElementsAsSvg(elements, "paper");
+  const listSection = (heading: string, items: MemoryEntry[]) =>
+    items.length === 0
+      ? ""
+      : `<section><h2>${esc(heading)}</h2><ul>${items
+          .map((m) => `<li>${esc(m.text)}${m.owner ? ` <em>(@${esc(m.owner)})</em>` : ""}</li>`)
+          .join("")}</ul></section>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(meta.title)} — Coframe</title>
+<style>
+  body { font-family: "DM Sans", system-ui, sans-serif; color: #1b1c1a; max-width: 980px; margin: 28px auto; padding: 0 20px; }
+  header { border-bottom: 1px solid #dcd8d2; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { margin: 0; font-size: 24px; }
+  .meta { color: #55423f; font-size: 13px; }
+  .diagram { border: 1px solid #dcd8d2; border-radius: 10px; padding: 12px; background: #fff; margin-bottom: 22px; overflow: hidden; }
+  .diagram svg { width: 100%; height: auto; max-height: 620px; }
+  h2 { font-size: 16px; color: #6e2517; margin: 16px 0 8px; }
+  ul { margin: 0; padding-left: 20px; line-height: 1.55; }
+  @media print { body { margin: 0; } .no-print { display: none; } }
+</style></head><body>
+<header><div><h1>${esc(meta.title)}</h1><div class="meta">Mode: ${esc(meta.modeId)} · ${elements.length} element(s) · Exported ${new Date().toLocaleString()}</div></div>
+<button class="no-print" onclick="window.print()">Print / Save PDF</button></header>
+<div class="diagram">${svg}</div>
+${listSection("Decisions", memory.filter((m) => m.kind === "decision"))}
+${listSection("Concepts Mastered", memory.filter((m) => m.kind === "concept_mastered"))}
+${listSection("Action Items", memory.filter((m) => m.kind === "action_item"))}
+${listSection("Open Questions", memory.filter((m) => m.kind === "open_question"))}
+</body></html>`;
+}
+
+/**
+ * Renders a subset (or full board) to a crisp high-DPI PNG byte array.
+ */
+export async function exportBoardPngBytes(
+  store: BoardStore,
+  scale = 2,
+  onlyIds?: string[]
+): Promise<Uint8Array> {
   if (typeof document === "undefined") {
     throw new Error("PNG export requires a browser canvas.");
   }
-  const elements = store.getElements();
+  const all = store.getElements();
+  const elements = onlyIds && onlyIds.length > 0 ? all.filter((e) => onlyIds.includes(e.id)) : all;
   const meta = store.getMeta();
   let minX = 0;
   let minY = 0;

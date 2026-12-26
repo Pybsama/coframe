@@ -14,16 +14,15 @@ import {
   Frame,
   Hand,
   Highlighter,
-  History,
+  ImagePlus,
   Keyboard,
+  LayoutGrid,
   Mic,
   Moon,
   MousePointer2,
   Network,
   PanelRight,
-  Pause,
   PenLine,
-  Play,
   Redo2,
   Settings,
   Sparkles,
@@ -39,30 +38,37 @@ import {
 } from "lucide-react";
 import {
   ActionQueue,
+  PCM_CAPTURE_WORKLET_CODE,
   PcmPlaybackQueue,
+  WhiteboardSfx,
   buildCoframeSystemContext,
+  buildSourcesSummary,
   computeRmsLevel,
+  diffSceneGraphs,
   float32ToPcm16kBase64,
+  hasSceneDiffChanges,
   mapToolCallToAction,
-  type LiveBoardSession
+  searchSources,
+  type LiveBoardSession,
+  type SourceItem
 } from "@coframe/ai-core";
 import {
   BoardRegistry,
   BoardStore,
   CanvasEngine,
   HUMAN_ORIGIN,
-  ReplayRecorder,
   exportBoardPngBytes,
+  exportBoardPrintHtml,
   exportElementsAsSvg,
   exportPortableBundle,
   exportToMarkdown,
-  formatDurationMs,
   importPortableBundle,
+  parseExcalidrawToElements,
   type BoardListEntry,
   type ToolId
 } from "@coframe/canvas-engine";
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { BUILTIN_MODE_PACKS, seedBoardTemplate } from "@coframe/mode-packs";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS, seedBoardTemplate } from "@coframe/mode-packs";
 import { createWebPlatformBridge } from "@coframe/platform";
 import {
   GeminiLiveSession,
@@ -80,17 +86,25 @@ import type {
   ModeId,
   ProposalGroupSummary,
   ProviderId,
-  RenderStyle
+  RenderStyle,
+  SceneGraph
 } from "@coframe/schema";
 import { BoardsModal } from "./components/BoardsModal";
+import { BrandMark } from "./components/BrandMark";
+import { CommandPalette, type CommandPaletteItem } from "./components/CommandPalette";
 import { ConnectModal } from "./components/ConnectModal";
 import { ContextMenu } from "./components/ContextMenu";
 import { Dashboard } from "./components/Dashboard";
-import type { LiveVoicePrefs } from "./components/ProviderSettingsView";
+import { ElementCommentsPanel } from "./components/ElementCommentsPanel";
+import { Minimap } from "./components/Minimap";
+import type { LiveVoicePrefs, SearchProviderChoice } from "./components/ProviderSettingsView";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsModal, type AiEtiquette } from "./components/SettingsModal";
+import { ShareModal, type PeerPresenceInfo } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TeammateDrawer, type AiTraceItem } from "./components/TeammateDrawer";
+import { downloadTextFile } from "./lib/download";
+import { loadBoardSources, saveBoardSources } from "./lib/sources-db";
 
 const DEFAULT_MODULAR_CFG: ModularPipelineConfig = {
   llmBaseUrl: "http://localhost:11434/v1",
@@ -111,6 +125,11 @@ function getInitialBoardId(): string {
 }
 
 const PREFS_KEY = "coframe.prefs.v1";
+const PEER_COLORS = ["#6E2517", "#00696D", "#1F6E43", "#8A5300", "#4A4E69", "#9B2226"];
+function getUrlRole(): "viewer" | "owner" {
+  if (typeof window === "undefined") return "owner";
+  return new URLSearchParams(window.location.search).get("role") === "viewer" ? "viewer" : "owner";
+}
 interface GlobalPrefs {
   theme: BoardTheme;
   gridStyle: GridStyle;
@@ -121,6 +140,10 @@ interface GlobalPrefs {
   geminiVoice: string;
   openaiVoice: string;
   thinkingLevel: "minimal" | "low" | "medium" | "high";
+  searchProvider: SearchProviderChoice;
+  displayName: string;
+  responseStyle: "concise" | "balanced" | "deep";
+  markerSfxEnabled: boolean;
 }
 
 function loadPrefs(): Partial<GlobalPrefs> {
@@ -148,23 +171,36 @@ export function App() {
   const audioElRef = useRef<HTMLAudioElement>(null);
   const engineRef = useRef<CanvasEngine | null>(null);
   const storeRef = useRef<BoardStore | null>(null);
-  const recorderRef = useRef<ReplayRecorder | null>(null);
   const queueRef = useRef<ActionQueue | null>(null);
+  const sourcesRef = useRef<SourceItem[]>([]);
   const liveSessionRef = useRef<LiveBoardSession | null>(null);
   const liveModalityRef = useRef<"audio" | "text" | null>(null);
   const liveProviderRef = useRef<ProviderId | null>(null);
   const liveHasMicRef = useRef(false);
   const handledCallIdsRef = useRef(new Set<string>());
+  const lastCaptionIdRef = useRef<string | null>(null);
+  const collabProviderRef = useRef<HocuspocusProvider | null>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const captionsScrollRef = useRef<HTMLDivElement>(null);
   const playbackRef = useRef<PcmPlaybackQueue | null>(null);
   const voiceReplyEnabledRef = useRef<boolean>(true);
+  const localPeerColorRef = useRef(PEER_COLORS[Math.floor(Math.random() * PEER_COLORS.length)]!);
+  const localPeerIdRef = useRef(`peer_${Math.random().toString(36).slice(2, 8)}`);
+  const localNameRef = useRef<string>("You");
   const micCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micRafRef = useRef<number | null>(null);
   const etiquetteRef = useRef<AiEtiquette>("hands_free");
   const pttHeldRef = useRef(false);
   const visionEnabledRef = useRef(false);
-  const replayPlayRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sfxRef = useRef<WhiteboardSfx | null>(null);
+  const workletUrlRef = useRef<string | null>(null);
+  const lastSentSceneRef = useRef<SceneGraph | null>(null);
+  const sceneDiffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const humanVisionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waitingPromptRef = useRef<string | null>(null);
+  const aiBusyRef = useRef(false);
+  const liveActiveRef = useRef(false);
 
   const platform = useMemo(() => createWebPlatformBridge("local"), []);
   const registry = useMemo(() => new BoardRegistry(), []);
@@ -178,6 +214,8 @@ export function App() {
   const [gridStyle, setGridStyle] = useState<GridStyle>(initialPrefs.gridStyle ?? "grid");
   const [defaultStyle, setDefaultStyle] = useState<RenderStyle>(initialPrefs.defaultStyle ?? "sketchy");
   const [modeId, setModeId] = useState<ModeId>("co-thinker");
+  const [responseStyle, setResponseStyle] = useState<"concise" | "balanced" | "deep">(initialPrefs.responseStyle ?? "balanced");
+  const [markerSfxEnabled, setMarkerSfxEnabled] = useState<boolean>(initialPrefs.markerSfxEnabled ?? false);
   const [etiquette, setEtiquette] = useState<AiEtiquette>(initialPrefs.etiquette ?? "hands_free");
   const [tool, setTool] = useState<ToolId>("select");
   const [zoom, setZoom] = useState(1);
@@ -194,11 +232,13 @@ export function App() {
   const [boardsOpen, setBoardsOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [replayOpen, setReplayOpen] = useState(false);
-  const [replayMs, setReplayMs] = useState(0);
-  const [replayDurationMs, setReplayDurationMs] = useState(1000);
-  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [isViewer] = useState<boolean>(() => getUrlRole() === "viewer");
+  const [localName, setLocalName] = useState<string>(initialPrefs.displayName ?? "You");
+  const [peers, setPeers] = useState<PeerPresenceInfo[]>([]);
+  const [captionLinks, setCaptionLinks] = useState<Record<string, string[]>>({});
+  const [sources, setSources] = useState<SourceItem[]>([]);
   const [liveActive, setLiveActive] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(initialPrefs.voiceReplyEnabled ?? true);
@@ -208,7 +248,8 @@ export function App() {
   const [voicePrefs, setVoicePrefs] = useState<LiveVoicePrefs>({
     geminiVoice: initialPrefs.geminiVoice ?? "Fola",
     openaiVoice: initialPrefs.openaiVoice ?? "marin",
-    thinkingLevel: initialPrefs.thinkingLevel ?? "low"
+    thinkingLevel: initialPrefs.thinkingLevel ?? "low",
+    searchProvider: initialPrefs.searchProvider ?? "free"
   });
   const [modularCfg, setModularCfg] = useState<ModularPipelineConfig>(DEFAULT_MODULAR_CFG);
   const [waitingPrompt, setWaitingPrompt] = useState<string | null>(null);
@@ -217,6 +258,9 @@ export function App() {
   const [lastAiError, setLastAiError] = useState<string | null>(null);
   const [trace, setTrace] = useState<AiTraceItem[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const [commentsTargetId, setCommentsTargetId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [collabConnected, setCollabConnected] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ hitId: string | null; screenX: number; screenY: number } | null>(null);
@@ -232,6 +276,9 @@ export function App() {
   const pushCaption = useCallback(
     (transcriptId: string, source: "user" | "model" | "external_agent", text: string, isFinal: boolean) => {
       if (!text.trim()) return;
+      if (source === "model" || source === "external_agent") {
+        lastCaptionIdRef.current = transcriptId;
+      }
       setCaptions((prev) => {
         const idx = prev.findIndex((c) => c.transcriptId === transcriptId);
         if (idx >= 0) {
@@ -265,9 +312,6 @@ export function App() {
       setCanRedo(store.canRedo());
       setProposals(store.getProposalGroups());
       setMemory(store.getMemory());
-      if (recorderRef.current) {
-        setReplayDurationMs(recorderRef.current.getDurationMs());
-      }
       setStoreRev((n) => n + 1);
     },
     []
@@ -282,10 +326,10 @@ export function App() {
       window.history.replaceState({}, "", url.toString());
     }
     setSelectedIds([]);
-    setReplayOpen(false);
-    setReplayPlaying(false);
     setTrace([]);
     setCaptions([]);
+    setCaptionLinks({});
+    lastCaptionIdRef.current = null;
     setLastAiError(null);
     setAiStateLabel("");
     handledCallIdsRef.current.clear();
@@ -307,7 +351,20 @@ export function App() {
     }
   }, [registry]);
 
-  // Mount CanvasEngine + BoardStore + ReplayRecorder + ActionQueue + optional Hocuspocus live sync
+  // Load per-board reference sources from IndexedDB
+  useEffect(() => {
+    let active = true;
+    void loadBoardSources(activeBoardId).then((loaded) => {
+      if (!active) return;
+      sourcesRef.current = loaded;
+      setSources(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeBoardId]);
+
+  // Mount CanvasEngine + BoardStore + ActionQueue + optional Hocuspocus live sync
   useEffect(() => {
     if (view !== "board") return;
     registry.ensure({
@@ -320,9 +377,7 @@ export function App() {
     setBoards(registry.list());
 
     const store = new BoardStore(activeBoardId);
-    const recorder = new ReplayRecorder(store);
     storeRef.current = store;
-    recorderRef.current = recorder;
     let mounted = true;
     let collabProvider: HocuspocusProvider | null = null;
 
@@ -355,10 +410,61 @@ export function App() {
           h: Math.max(56, rect.h)
         });
       },
+      onHumanStrokeCommit: () => {
+        if (liveSessionRef.current?.isConnected()) {
+          liveSessionRef.current.sendContextEvent({
+            kind: "deictic",
+            context: engine.getDeicticContext()
+          });
+          if (visionEnabledRef.current) {
+            if (humanVisionTimerRef.current) clearTimeout(humanVisionTimerRef.current);
+            humanVisionTimerRef.current = setTimeout(() => {
+              if (!liveSessionRef.current?.isConnected() || !visionEnabledRef.current) return;
+              const snap = engine.captureSnapshot(48 * 1024);
+              if (snap) {
+                liveSessionRef.current.sendVisionFrame(snap.base64, {
+                  worldBounds: snap.worldBounds,
+                  reason: "user_pause"
+                });
+              }
+            }, 1100);
+          }
+        }
+        if (waitingPromptRef.current) {
+          setStatusMsg("Saw your sketch — click Done when ready or keep drawing");
+        }
+      },
+      onPenTelemetry: (speedPxPerSec, penDown) => {
+        sfxRef.current?.setMarkerVelocity(speedPxPerSec, penDown);
+      },
+      onOverlayTick: () => {
+        let cur = engine.animator.cursors.get("coframe-ai");
+        if (!cur && aiBusyRef.current) {
+          const vb = engine.getViewportWorldRect();
+          engine.animator.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", vb.x + vb.w * 0.62, vb.y + vb.h * 0.44, "Thinking…");
+          engine.animator.setCursorActivity("coframe-ai", "thinking", "Thinking…", 0);
+          cur = engine.animator.cursors.get("coframe-ai");
+        }
+        if (!cur) return;
+        const modularSpeaking =
+          liveSessionRef.current instanceof ModularPipelineSession && liveSessionRef.current.isSpeaking();
+        const nativePlaying = Boolean(playbackRef.current?.isPlaying());
+        if (cur.penDown || engine.animator.strokes.length > 0) {
+          engine.animator.setCursorActivity("coframe-ai", "drawing", undefined, 0);
+        } else if (nativePlaying || modularSpeaking) {
+          const level = nativePlaying ? playbackRef.current!.getOutputLevel() : 0.42;
+          engine.animator.setCursorActivity("coframe-ai", "speaking", "Speaking", level);
+        } else if (aiBusyRef.current) {
+          engine.animator.setCursorActivity("coframe-ai", "thinking", "Thinking…", 0);
+        } else if (liveActiveRef.current) {
+          engine.animator.setCursorActivity("coframe-ai", "listening", "Listening", 0);
+        } else if (cur.activity && cur.activity !== "idle") {
+          engine.animator.setCursorActivity("coframe-ai", "idle", undefined, 0);
+        }
+      },
       onPenInterrupt: () => {
         if (queueRef.current && queueRef.current.getPendingCount() > 0) {
           queueRef.current.interrupt();
-          recorder.recordMarker("user_interrupt", "Pen interrupt");
           setStatusMsg("Paused AI drawing so you can sketch");
         }
       },
@@ -383,25 +489,50 @@ export function App() {
             });
           }
         }
+      },
+      onLocalCursorMove: (worldX, worldY) => {
+        const aw = collabProviderRef.current?.awareness;
+        if (!aw) return;
+        aw.setLocalStateField("user", {
+          peerId: localPeerIdRef.current,
+          name: localNameRef.current || "You",
+          color: localPeerColorRef.current,
+          cursor: { x: Math.round(worldX), y: Math.round(worldY) }
+        });
       }
     });
 
     const queue = new ActionQueue(engine, {
       onCaption: (text, source) => pushCaption(`cap_${Date.now()}`, source, text, true),
       onWaitingForUser: (prompt) => {
+        sfxRef.current?.playTurnChime();
         setWaitingPrompt(prompt);
         setDrawerOpen(true);
-        recorder.recordMarker("checkpoint", prompt);
       },
       onCheckpoint: (t) => {
-        recorder.recordMarker("checkpoint", t);
         setStatusMsg(`Checkpoint saved: ${t}`);
+      },
+      onError: (msg) => {
+        console.error("[coframe] ActionQueue error:", msg);
+        setStatusMsg(`Board draw error: ${msg}`);
+        setTrace((prev) => [
+          ...prev.slice(-24),
+          { id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label: `⚠ ${msg}`, timestamp: Date.now() }
+        ]);
       },
       onActionExecuted: (entry) => {
         setTrace((prev) => [
           ...prev.slice(-24),
           { id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label: entry.label, elementId: entry.elementId, timestamp: Date.now() }
         ]);
+        const capId = lastCaptionIdRef.current;
+        if (entry.elementId && capId) {
+          setCaptionLinks((prev) => {
+            const existing = prev[capId] ?? [];
+            if (existing.includes(entry.elementId!)) return prev;
+            return { ...prev, [capId]: [...existing, entry.elementId!] };
+          });
+        }
       }
     });
 
@@ -417,7 +548,6 @@ export function App() {
       if (store.getElements().length === 0) {
         if (meta?.template && meta.template !== "blank") {
           seedBoardTemplate(store, meta.template);
-          recorder.resetBaseline();
         } else {
           const prefs = loadPrefs();
           store.updateMeta({
@@ -428,21 +558,56 @@ export function App() {
         }
       }
       syncFromStore(store);
-      setReplayDurationMs(recorder.getDurationMs());
-      setReplayMs(recorder.getDurationMs());
       engine.fitElements(undefined, 90);
 
-      // Connect real Hocuspocus Yjs multiplayer sync (silently falls back to offline local-first if server WS isn't running)
+      // Connect real Hocuspocus Yjs multiplayer sync over single-port `/collab` + live collaborator cursors
       if (typeof window !== "undefined") {
         const wsProto = window.location.protocol === "https:" ? "wss" : "ws";
-        const wsUrl = `${wsProto}://${window.location.hostname}:8788`;
+        const wsUrl = `${wsProto}://${window.location.host}/collab`;
+        const roomToken = new URLSearchParams(window.location.search).get("token") ?? undefined;
         collabProvider = new HocuspocusProvider({
           url: wsUrl,
           name: activeBoardId,
           document: store.doc,
+          token: roomToken,
           onConnect: () => setCollabConnected(true),
-          onDisconnect: () => setCollabConnected(false)
+          onDisconnect: () => {
+            setCollabConnected(false);
+            setPeers([]);
+          }
         });
+        collabProviderRef.current = collabProvider;
+        if (isViewer) store.setRole("viewer");
+
+        const aw = collabProvider.awareness;
+        if (aw) {
+          aw.setLocalStateField("user", {
+            peerId: localPeerIdRef.current,
+            name: localNameRef.current || "You",
+            color: localPeerColorRef.current,
+            cursor: null
+          });
+          aw.on("change", () => {
+            const nextPeers: PeerPresenceInfo[] = [];
+            const activeRemoteIds = new Set<string>();
+            aw.getStates().forEach((state, clientId) => {
+              if (clientId === aw.clientID) return;
+              const u = (state as { user?: { peerId?: string; name?: string; color?: string; cursor?: { x: number; y: number } | null } }).user;
+              if (!u?.peerId) return;
+              nextPeers.push({ peerId: u.peerId, name: u.name ?? "Teammate", color: u.color ?? "#6E2517" });
+              activeRemoteIds.add(u.peerId);
+              if (u.cursor) {
+                engine.animator.moveCursor(u.peerId, u.name ?? "Teammate", "human", u.color ?? "#6E2517", u.cursor.x, u.cursor.y);
+              }
+            });
+            for (const c of Array.from(engine.animator.cursors.values())) {
+              if (c.kind === "human" && !activeRemoteIds.has(c.peerId)) {
+                engine.animator.removeCursor(c.peerId);
+              }
+            }
+            setPeers(nextPeers);
+          });
+        }
       }
     });
 
@@ -450,9 +615,14 @@ export function App() {
       mounted = false;
       unsub();
       collabProvider?.destroy();
+      collabProviderRef.current = null;
+      if (sceneDiffTimerRef.current) clearTimeout(sceneDiffTimerRef.current);
+      if (humanVisionTimerRef.current) clearTimeout(humanVisionTimerRef.current);
       setCollabConnected(false);
-      recorder.destroy();
+      setPeers([]);
       engine.unmount();
+      void sfxRef.current?.close();
+      sfxRef.current = null;
       void playbackRef.current?.close();
       playbackRef.current = null;
       void liveSessionRef.current?.disconnect("complete");
@@ -500,6 +670,41 @@ export function App() {
   }, [visionEnabled]);
 
   useEffect(() => {
+    waitingPromptRef.current = waitingPrompt;
+  }, [waitingPrompt]);
+
+  useEffect(() => {
+    aiBusyRef.current = aiBusy;
+  }, [aiBusy]);
+
+  useEffect(() => {
+    liveActiveRef.current = liveActive;
+  }, [liveActive]);
+
+  useEffect(() => {
+    if (!sfxRef.current) sfxRef.current = new WhiteboardSfx();
+    sfxRef.current.setEnabled(markerSfxEnabled);
+  }, [markerSfxEnabled]);
+
+  // Continuously push compact debounced SceneGraph diffs to active live sessions when the human edits the board
+  useEffect(() => {
+    if (!liveSessionRef.current?.isConnected() || !storeRef.current) return;
+    if ((queueRef.current?.getPendingCount() ?? 0) > 0) return;
+    if (sceneDiffTimerRef.current) clearTimeout(sceneDiffTimerRef.current);
+    sceneDiffTimerRef.current = setTimeout(() => {
+      const store = storeRef.current;
+      const session = liveSessionRef.current;
+      if (!store || !session?.isConnected()) return;
+      const nextScene = store.toSceneGraph();
+      const diff = diffSceneGraphs(lastSentSceneRef.current, nextScene);
+      if (hasSceneDiffChanges(diff)) {
+        lastSentSceneRef.current = nextScene;
+        session.sendContextEvent({ kind: "scene_diff", diff, proactive: true });
+      }
+    }, 1250);
+  }, [storeRev]);
+
+  useEffect(() => {
     voiceReplyEnabledRef.current = voiceReplyEnabled;
     if (!voiceReplyEnabled) playbackRef.current?.flush();
   }, [voiceReplyEnabled]);
@@ -511,33 +716,44 @@ export function App() {
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 90) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [captions, replayOpen, drawerOpen, captionsExpanded]);
+  }, [captions, drawerOpen, captionsExpanded]);
 
   useEffect(() => {
     etiquetteRef.current = etiquette;
     if (liveSessionRef.current) {
-      liveSessionRef.current.setMicMuted(etiquette === "ptt" && !pttHeldRef.current);
+      liveSessionRef.current.setMicMuted((etiquette === "ptt" || etiquette === "ask_only") && !pttHeldRef.current);
     }
   }, [etiquette]);
 
-  // Global keyboard shortcuts: `?` opens Shortcuts modal; hold Space for Push-to-Talk when live!
+  // Global keyboard shortcuts: `Ctrl+K` Command Palette, `?` Shortcuts, `Ctrl+Shift+L` Auto-Tidy, `Space` PTT
   useEffect(() => {
     if (view !== "board") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        const moved = engineRef.current?.tidyBoard("LR") ?? 0;
+        setStatusMsg(moved > 0 ? `Auto-tidied ${moved} element(s)` : "Nothing unlocked to tidy");
+        return;
+      }
       if (e.key === "?") {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       }
-      if (e.code === "Space" && etiquetteRef.current === "ptt" && liveSessionRef.current && !pttHeldRef.current) {
+      if (e.code === "Space" && (etiquetteRef.current === "ptt" || etiquetteRef.current === "ask_only") && liveSessionRef.current && !pttHeldRef.current) {
         pttHeldRef.current = true;
         liveSessionRef.current.setMicMuted(false);
         setStatusMsg("Push-to-Talk active — listening");
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space" && etiquetteRef.current === "ptt" && pttHeldRef.current) {
+      if (e.code === "Space" && (etiquetteRef.current === "ptt" || etiquetteRef.current === "ask_only") && pttHeldRef.current) {
         pttHeldRef.current = false;
         liveSessionRef.current?.setMicMuted(true);
       }
@@ -549,6 +765,17 @@ export function App() {
       window.removeEventListener("keyup", onKeyUp);
     };
   }, [view]);
+
+  useEffect(() => {
+    localNameRef.current = localName;
+    savePrefs({ displayName: localName });
+    collabProviderRef.current?.awareness?.setLocalStateField("user", {
+      peerId: localPeerIdRef.current,
+      name: localName || "You",
+      color: localPeerColorRef.current,
+      cursor: null
+    });
+  }, [localName]);
 
   // Persist global prefs & apply root theme attribute
   useEffect(() => {
@@ -562,10 +789,13 @@ export function App() {
       voiceReplyEnabled,
       geminiVoice: voicePrefs.geminiVoice,
       openaiVoice: voicePrefs.openaiVoice,
-      thinkingLevel: voicePrefs.thinkingLevel
+      thinkingLevel: voicePrefs.thinkingLevel,
+      searchProvider: voicePrefs.searchProvider,
+      responseStyle,
+      markerSfxEnabled
     });
     engineRef.current?.forceRedraw();
-  }, [theme, gridStyle, defaultStyle, etiquette, providerId, voiceReplyEnabled, voicePrefs]);
+  }, [theme, gridStyle, defaultStyle, etiquette, providerId, voiceReplyEnabled, voicePrefs, responseStyle, markerSfxEnabled]);
 
   // Load saved modular pipeline config
   useEffect(() => {
@@ -616,27 +846,6 @@ export function App() {
     };
   }, []);
 
-  // Replay playback timer
-  useEffect(() => {
-    if (!replayPlaying) {
-      if (replayPlayRef.current) clearInterval(replayPlayRef.current);
-      return;
-    }
-    replayPlayRef.current = setInterval(() => {
-      setReplayMs((prev) => {
-        const next = prev + 250;
-        if (next >= replayDurationMs) {
-          setReplayPlaying(false);
-          return replayDurationMs;
-        }
-        return next;
-      });
-    }, 200);
-    return () => {
-      if (replayPlayRef.current) clearInterval(replayPlayRef.current);
-    };
-  }, [replayPlaying, replayDurationMs]);
-
   const stopMicStreaming = useCallback(async () => {
     if (micRafRef.current !== null) {
       cancelAnimationFrame(micRafRef.current);
@@ -645,6 +854,10 @@ export function App() {
     setMicLevel(0);
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
     micStreamRef.current = null;
+    if (workletUrlRef.current) {
+      URL.revokeObjectURL(workletUrlRef.current);
+      workletUrlRef.current = null;
+    }
     await micCtxRef.current?.close();
     micCtxRef.current = null;
   }, []);
@@ -657,22 +870,45 @@ export function App() {
       micStreamRef.current = stream;
       const ctx = new AudioContext();
       micCtxRef.current = ctx;
+      if (ctx.state === "suspended") void ctx.resume();
       const src = ctx.createMediaStreamSource(stream);
-      // Zero-gain node keeps ScriptProcessor ticking with ZERO speaker echo/feedback!
+      let lastMeterUpdate = 0;
+
+      const handlePcmFrame = (data: Float32Array) => {
+        const now = performance.now();
+        const muted = (etiquetteRef.current === "ptt" || etiquetteRef.current === "ask_only") && !pttHeldRef.current;
+        if (now - lastMeterUpdate > 65) {
+          lastMeterUpdate = now;
+          setMicLevel(muted ? 0 : computeRmsLevel(data));
+        }
+        if (muted) return;
+        session.sendAudioChunk(float32ToPcm16kBase64(data, ctx.sampleRate));
+      };
+
+      // Prefer off-main-thread AudioWorklet (~30ms frames) so canvas stays silky at 60fps
+      if (typeof AudioWorkletNode !== "undefined" && ctx.audioWorklet) {
+        try {
+          const blob = new Blob([PCM_CAPTURE_WORKLET_CODE], { type: "application/javascript" });
+          const url = URL.createObjectURL(blob);
+          workletUrlRef.current = url;
+          await ctx.audioWorklet.addModule(url);
+          const worklet = new AudioWorkletNode(ctx, "coframe-pcm-capture");
+          const silentGain = ctx.createGain();
+          silentGain.gain.value = 0;
+          worklet.port.onmessage = (ev: MessageEvent<Float32Array>) => handlePcmFrame(ev.data);
+          src.connect(worklet);
+          worklet.connect(silentGain);
+          silentGain.connect(ctx.destination);
+          return;
+        } catch {
+          // Fallback cleanly to ScriptProcessor below
+        }
+      }
+
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
-      let lastMeterUpdate = 0;
-      proc.onaudioprocess = (ev) => {
-        const data = ev.inputBuffer.getChannelData(0);
-        const now = performance.now();
-        if (now - lastMeterUpdate > 70) {
-          lastMeterUpdate = now;
-          setMicLevel(etiquetteRef.current === "ptt" && !pttHeldRef.current ? 0 : computeRmsLevel(data));
-        }
-        if (etiquetteRef.current === "ptt" && !pttHeldRef.current) return;
-        session.sendAudioChunk(float32ToPcm16kBase64(data, ctx.sampleRate));
-      };
+      proc.onaudioprocess = (ev) => handlePcmFrame(ev.inputBuffer.getChannelData(0));
       src.connect(proc);
       proc.connect(silentGain);
       silentGain.connect(ctx.destination);
@@ -686,16 +922,35 @@ export function App() {
       const store = storeRef.current;
       const engine = engineRef.current;
       const sg = store?.toSceneGraph();
+      const allEls = store?.getElements() ?? [];
+      const elById = new Map(allEls.map((e) => [e.id, e]));
+      const freehand = allEls.filter((e) => e.type === "freehand");
       const mem = store?.getMemory() ?? [];
       const deictic = engine?.getDeicticContext();
       const sceneSummary = sg
-        ? sg.nodes.length === 0
+        ? allEls.length === 0
           ? "Canvas is currently empty (blank board)."
           : [
-              `Nodes (${sg.nodes.length}):`,
-              ...sg.nodes.slice(0, 40).map((n) => `  - id="${n.id}" type=${n.type} layer=${n.layer} locked=${n.locked} text="${(n.text ?? "").replace(/\n/g, " / ")}"`),
+              `Structured Nodes (${sg.nodes.filter((n) => n.type !== "freehand").length}):`,
+              ...sg.nodes
+                .filter((n) => n.type !== "freehand")
+                .slice(0, 60)
+                .map((n) => {
+                  const full = elById.get(n.id);
+                  const colorNote = full?.strokeColor ? ` color=${full.strokeColor}` : "";
+                  const frameNote = n.parentFrameId ? ` frame=${n.parentFrameId}` : "";
+                  const propNote = n.proposalGroupId ? ` proposal=${n.proposalGroupId}` : "";
+                  return `  - id="${n.id}" type=${n.type} author=${n.author} layer=${n.layer} locked=${n.locked} bbox=[${n.bbox.join(",")}]${colorNote}${frameNote}${propNote} text="${(n.text ?? "").replace(/\n/g, " / ")}"`;
+                }),
+              freehand.length > 0
+                ? `Freehand Sketches: ${freehand.length} hand-drawn stroke(s) spanning [${Math.round(Math.min(...freehand.map((f) => f.x)))},${Math.round(Math.min(...freehand.map((f) => f.y)))},${Math.round(Math.max(...freehand.map((f) => f.x + f.w)))},${Math.round(Math.max(...freehand.map((f) => f.y + f.h)))}]`
+                : "",
               sg.edges.length > 0
-                ? `Edges (${sg.edges.length}): ` + sg.edges.slice(0, 30).map((e) => `${e.fromId}->${e.toId}${e.label ? `(${e.label})` : ""}`).join(", ")
+                ? `Edges (${sg.edges.length}): ` +
+                  sg.edges
+                    .slice(0, 40)
+                    .map((e) => `${e.id}:${e.fromId}->${e.toId}${e.label ? `(${e.label})` : ""}`)
+                    .join(", ")
                 : ""
             ]
               .filter(Boolean)
@@ -704,7 +959,7 @@ export function App() {
       const memorySummary =
         mem.length > 0 ? mem.map((m) => `- [${m.kind}] ${m.text}`).join("\n") : undefined;
       const deicticSummary = deictic
-        ? `selected=${JSON.stringify(deictic.selectedIds)} hover=${deictic.pointerHoverId ?? "none"} circled=${JSON.stringify(deictic.laserCircledIds)}`
+        ? `selected=${JSON.stringify(deictic.selectedIds)} hover=${deictic.pointerHoverId ?? "none"} circled=${JSON.stringify(deictic.laserCircledIds)} recentHumanStroke=${JSON.stringify(deictic.recentHumanStrokeBBox ?? null)}`
         : undefined;
 
       return buildCoframeSystemContext(BUILTIN_MODE_PACKS[modeId].systemPrompt, {
@@ -716,13 +971,22 @@ export function App() {
         voiceActive,
         visionEnabled,
         fullDuplex: providerId === "gemini-live-duplex-1",
+        responseStyle,
+        webSearchMode: voicePrefs.searchProvider === "free" ? "free built-in DuckDuckGo" : `${voicePrefs.searchProvider} API`,
+        sourcesSummary: buildSourcesSummary(sourcesRef.current),
         sceneSummary,
         memorySummary,
         deicticSummary
       });
     },
-    [activeBoardId, modeId, platform.kind, providerId, title, visionEnabled]
+    [activeBoardId, modeId, platform.kind, providerId, responseStyle, title, visionEnabled, voicePrefs.searchProvider]
   );
+
+  // Keep live session instructions fresh whenever mode, pace, vision, or attached sources change mid-call
+  useEffect(() => {
+    if (!liveSessionRef.current?.isConnected()) return;
+    liveSessionRef.current.updateSystemInstruction?.(buildSelfAwarePrompt(liveHasMicRef.current));
+  }, [modeId, responseStyle, visionEnabled, sources, buildSelfAwarePrompt]);
 
   const ensurePlaybackQueue = useCallback(() => {
     if (!playbackRef.current) {
@@ -754,31 +1018,32 @@ export function App() {
       const playback = ensurePlaybackQueue();
       session.on((ev) => {
         if (ev.type === "connected") {
+          lastSentSceneRef.current = storeRef.current?.toSceneGraph() ?? null;
           setLiveActive(requireMic);
           setLastAiError(null);
           setAiStateLabel(
             requireMic
               ? session.capabilities.fullDuplex
                 ? `${providerId} · Full-Duplex`
-                : `${providerId} · Listening`
+                : "Listening"
               : voiceReplyEnabledRef.current
-                ? `${providerId} · Text + Voice Ready`
-                : `${providerId} · Live Text Ready`
+                ? "Ready (Text + Voice)"
+                : "Ready (Text)"
           );
-          setStatusMsg(`Connected to ${providerId}`);
+          setStatusMsg(requireMic ? `Voice ready (${providerId})` : "Ready");
         } else if (ev.type === "audio_chunk") {
           // Speak aloud on BOTH voice calls AND typed turns whenever voice replies are enabled!
           if (voiceReplyEnabledRef.current || requireMic) {
             playback.enqueuePcm24k(ev.pcm24kBase64);
-            setAiStateLabel("Live · Speaking…");
+            setAiStateLabel("Speaking…");
           }
         } else if (ev.type === "status") {
           if (ev.status === "idle") {
             setAiBusy(false);
-            setAiStateLabel(requireMic ? "Live · Listening" : `${providerId} · Ready`);
+            setAiStateLabel(requireMic ? "Listening" : "Ready");
           } else if (ev.status === "in_progress") {
             setAiBusy(true);
-            setAiStateLabel(requireMic ? "Live · Thinking & Drawing…" : "Streaming & Drawing…");
+            setAiStateLabel(requireMic ? "Explaining & drawing…" : "Writing & drawing…");
           }
         } else if (ev.type === "interrupted") {
           if (session.capabilities.interruptFlushMode === "hard_flush") {
@@ -797,15 +1062,79 @@ export function App() {
           if (ev.name === "__raw_action__") {
             queueRef.current?.enqueue(ev.args as unknown as BoardAction);
           } else if (ev.name === "board_get_scene") {
+            setTrace((prev) => [
+              ...prev.slice(-24),
+              { id: `tr_${Date.now()}`, label: "Inspected board scene", timestamp: Date.now() }
+            ]);
             void session.sendToolResult(ev.callId, ev.name, engineRef.current?.store.toSceneGraph());
+          } else if (ev.name === "source_search") {
+            const q = String(ev.args.query ?? "");
+            const hits = searchSources(sourcesRef.current, q, 6);
+            setTrace((prev) => [
+              ...prev.slice(-24),
+              { id: `tr_${Date.now()}`, label: `Searched sources: "${q}" (${hits.length})`, timestamp: Date.now() }
+            ]);
+            void session.sendToolResult(ev.callId, ev.name, { query: q, matches: hits });
+          } else if (ev.name === "web_search") {
+            const q = String(ev.args.query ?? "");
+            void (async () => {
+              try {
+                const chosen = voicePrefs.searchProvider;
+                const keyName =
+                  chosen === "tavily"
+                    ? "tavily_api_key"
+                    : chosen === "brave"
+                      ? "brave_api_key"
+                      : chosen === "exa"
+                        ? "exa_api_key"
+                        : chosen === "serper"
+                          ? "serper_api_key"
+                          : null;
+                const searchKey = keyName ? await platform.secrets.get(keyName) : null;
+                const headers: Record<string, string> = { "Content-Type": "application/json" };
+                headers["X-Coframe-Search-Provider"] = searchKey ? chosen : "free";
+                if (searchKey) headers["X-Coframe-Search-Key"] = searchKey;
+                const res = await fetch("/api/search", {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({ query: q, limit: 6 })
+                });
+                const data = (await res.json().catch(() => ({ results: [], error: `HTTP ${res.status}` }))) as {
+                  provider?: string;
+                  results?: Array<{ title: string; url: string; snippet: string }>;
+                  note?: string;
+                  error?: string;
+                };
+                setTrace((prev) => [
+                  ...prev.slice(-24),
+                  { id: `tr_${Date.now()}`, label: `Web search (${data.provider ?? "free"}): "${q}" (${data.results?.length ?? 0})`, timestamp: Date.now() }
+                ]);
+                await session.sendToolResult(ev.callId, ev.name, data, !res.ok);
+              } catch (err) {
+                await session.sendToolResult(ev.callId, ev.name, { error: err instanceof Error ? err.message : "Search failed" }, true);
+              }
+            })();
           } else {
+            console.debug("[coframe] tool_call:", ev.name, ev.args);
             const action = mapToolCallToAction(ev.name, ev.args);
             if (action && queueRef.current) {
               void queueRef.current.enqueueAndAwait(action).then((res) => {
-                void session.sendToolResult(ev.callId, ev.name, res);
+                if (!res.ok) {
+                  console.warn("[coframe] tool_call failed:", ev.name, res.error);
+                  setTrace((prev) => [
+                    ...prev.slice(-24),
+                    { id: `tr_${Date.now()}`, label: `⚠ ${ev.name}: ${res.error ?? "failed"}`, timestamp: Date.now() }
+                  ]);
+                }
+                void session.sendToolResult(ev.callId, ev.name, res, !res.ok);
               });
             } else {
-              void session.sendToolResult(ev.callId, ev.name, { ok: false, error: "Unknown tool" }, true);
+              console.warn("[coframe] unknown/invalid tool_call:", ev.name, ev.args);
+              setTrace((prev) => [
+                ...prev.slice(-24),
+                { id: `tr_${Date.now()}`, label: `⚠ Invalid tool: ${ev.name}`, timestamp: Date.now() }
+              ]);
+              void session.sendToolResult(ev.callId, ev.name, { ok: false, error: `Unknown or invalid tool arguments for ${ev.name}` }, true);
             }
           }
         } else if (ev.type === "error") {
@@ -827,7 +1156,7 @@ export function App() {
         }
       });
     },
-    [ensurePlaybackQueue, providerId, pushCaption, stopMicStreaming]
+    [ensurePlaybackQueue, platform, providerId, pushCaption, stopMicStreaming, voicePrefs.searchProvider]
   );
 
   /**
@@ -934,32 +1263,39 @@ export function App() {
           ? "medium"
           : voicePrefs.thinkingLevel;
 
+      // For gemini-live-1 with a client BYOK key, route BOTH voice and text over BidiGenerateContent WS:
+      // it supports native bidirectional audio, live transcriptions, NON_BLOCKING simultaneous tool calls
+      // (identical to working text mode), AND silent clientContent board diffs/deictic updates!
+      // Reserve Live Interactions WebRTC strictly for gemini-live-duplex-1 (required) or server-only keys.
+      const preferDirectBidi = geminiModel === "gemini-live-1" && Boolean(geminiKey);
       let brokerResult: { interactionId: string; authToken: string } | null = null;
       let brokerErr: string | null = null;
-      try {
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (geminiKey) headers["X-Coframe-Provider-Key"] = geminiKey;
-        const res = await fetch("/api/live/gemini/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model: geminiModel,
-            modeId,
-            voice: voicePrefs.geminiVoice,
-            language: "en-US",
-            thinkingLevel,
-            systemInstruction,
-            outputModality: modality
-          })
-        });
-        if (res.ok) {
-          brokerResult = (await res.json()) as { interactionId: string; authToken: string };
-        } else if (res.status !== 400) {
-          const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
-          brokerErr = errJson?.error ?? `HTTP ${res.status}`;
+      if (!preferDirectBidi) {
+        try {
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (geminiKey) headers["X-Coframe-Provider-Key"] = geminiKey;
+          const res = await fetch("/api/live/gemini/session", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              model: geminiModel,
+              modeId,
+              voice: voicePrefs.geminiVoice,
+              language: "en-US",
+              thinkingLevel,
+              systemInstruction,
+              outputModality: modality
+            })
+          });
+          if (res.ok) {
+            brokerResult = (await res.json()) as { interactionId: string; authToken: string };
+          } else if (res.status !== 400) {
+            const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+            brokerErr = errJson?.error ?? `HTTP ${res.status}`;
+          }
+        } catch {
+          // Server not reachable — fall through to direct WS
         }
-      } catch {
-        // Server not reachable — fall through to direct WS
       }
 
       if (!brokerResult && !geminiKey) {
@@ -982,9 +1318,13 @@ export function App() {
           requireMic,
           interactionId: brokerResult.interactionId,
           ephemeralToken: brokerResult.authToken,
+          apiKey: geminiKey ?? undefined,
           audioElement: audioElRef.current ?? undefined,
           enableVision: visionEnabled
         });
+        if (requireMic && session.needsClientMicPcm()) {
+          void startMicPcmStreaming(session);
+        }
       } else {
         try {
           await session.connect({
@@ -1038,9 +1378,13 @@ export function App() {
     try {
       const session = await ensureLiveSession("audio", true);
       if (session) {
-        if (etiquetteRef.current === "ptt") {
+        if (etiquetteRef.current === "ptt" || etiquetteRef.current === "ask_only") {
           session.setMicMuted(true);
-          setStatusMsg("Connected (Push-to-Talk — hold Space to speak)");
+          setStatusMsg(
+            etiquetteRef.current === "ask_only"
+              ? "Connected (Ask AI Only — hold Space or type to speak)"
+              : "Connected (Push-to-Talk — hold Space to speak)"
+          );
         } else {
           setStatusMsg(`Live with ${providerId}`);
         }
@@ -1069,7 +1413,7 @@ export function App() {
         const desiredModality: "audio" | "text" =
           voiceReplyEnabledRef.current || (alreadyLive && liveHasMicRef.current) ? "audio" : "text";
         if (!alreadyLive) {
-          setAiStateLabel(`Connecting live to ${providerId === "gemini-live-duplex-1" ? "gemini-live-1" : providerId}…`);
+          setAiStateLabel(desiredModality === "text" ? "Starting chat…" : "Starting voice & chat…");
         }
         const session = await ensureLiveSession(desiredModality, Boolean(alreadyLive && liveHasMicRef.current));
         if (!session) {
@@ -1101,41 +1445,6 @@ export function App() {
     });
   }, []);
 
-  const handleScrubReplay = (ms: number) => {
-    setReplayMs(ms);
-    const rec = recorderRef.current;
-    const store = storeRef.current;
-    if (!rec || !store) return;
-    const reconstructed = rec.reconstructDocAt(ms);
-    const snapMap = reconstructed.getMap<BoardElement>("elements");
-    store.doc.transact(() => {
-      const currentIds: string[] = [];
-      store.elementsMap.forEach((_, k) => currentIds.push(k));
-      for (const id of currentIds) {
-        if (!snapMap.has(id)) store.elementsMap.delete(id);
-      }
-      snapMap.forEach((el, k) => store.elementsMap.set(k, el));
-    }, "replay:restore");
-    reconstructed.destroy();
-  };
-
-  const handleForkReplay = () => {
-    const rec = recorderRef.current;
-    if (!rec) return;
-    const forkEntry = registry.create({
-      title: `${title} (Fork)`,
-      modeId,
-      template: "blank",
-      parentBoardId: activeBoardId
-    });
-    const bytes = rec.forkSnapshotAt(replayMs, forkEntry.id, forkEntry.title);
-    const forkStore = new BoardStore(forkEntry.id, true, bytes);
-    setTimeout(() => forkStore.destroy(), 300);
-    setBoards(registry.list());
-    switchBoard(forkEntry.id);
-    setStatusMsg(`Forked new board at ${formatDurationMs(replayMs)}`);
-  };
-
   const commitInlineEdit = () => {
     if (!editing || !engineRef.current) return;
     engineRef.current.store.updateElement(editing.id, { text: editing.value });
@@ -1152,16 +1461,31 @@ export function App() {
 
   const handleExportSvg = () => {
     const els = engineRef.current?.store.getElements() ?? [];
-    const svg = exportElementsAsSvg(els);
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.svg`, new TextEncoder().encode(svg));
-    setStatusMsg("Exported SVG");
+    const svg = exportElementsAsSvg(els, theme);
+    downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.svg`, svg, "image/svg+xml;charset=utf-8");
+    setStatusMsg("Exported theme-aware SVG");
   };
 
-  const handleExportPng = async () => {
+  const handleExportPng = async (onlyIds?: string[]) => {
     if (!storeRef.current) return;
-    const bytes = await exportBoardPngBytes(storeRef.current, 2);
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.png`, bytes);
-    setStatusMsg("Exported 2× PNG");
+    const bytes = await exportBoardPngBytes(storeRef.current, 2, onlyIds);
+    const suffix = onlyIds && onlyIds.length > 0 ? "-selection" : "";
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}${suffix}.png`, bytes);
+    setStatusMsg(onlyIds && onlyIds.length > 0 ? "Exported selected elements as 2× PNG" : "Exported 2× PNG");
+  };
+
+  const handleExportPrintPdf = () => {
+    if (!storeRef.current) return;
+    const html = exportBoardPrintHtml(storeRef.current);
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      setStatusMsg("Opened printable study & planning sheet");
+    } else {
+      downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-sheet.html`, html, "text/html;charset=utf-8");
+      setStatusMsg("Downloaded printable HTML sheet");
+    }
   };
 
   const handleExportMarkdown = () => {
@@ -1173,12 +1497,12 @@ export function App() {
 
   const handleExportBundle = () => {
     if (!storeRef.current) return;
-    const bundle = exportPortableBundle(storeRef.current, recorderRef.current?.exportTimeline());
+    const bundle = exportPortableBundle(storeRef.current, sources);
     void platform.files.saveBundle(
       `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.wb`,
       new TextEncoder().encode(JSON.stringify(bundle, null, 2))
     );
-    setStatusMsg("Exported portable .wb bundle");
+    setStatusMsg(sources.length > 0 ? `Exported .wb bundle (with ${sources.length} source(s))` : "Exported portable .wb bundle");
   };
 
   const handleImportBundle = async () => {
@@ -1186,23 +1510,49 @@ export function App() {
     if (!file) return;
     try {
       const text = new TextDecoder().decode(file.bytes);
+      const isExcalidraw =
+        file.name.toLowerCase().endsWith(".excalidraw") || text.includes('"type":"excalidraw"') || text.includes('"type": "excalidraw"');
+      if (isExcalidraw) {
+        const els = parseExcalidrawToElements(text);
+        if (els.length === 0) throw new Error("No elements found in Excalidraw file.");
+        if (view === "dashboard" || !engineRef.current) {
+          const entry = registry.create({ title: file.name.replace(/\.(excalidraw|json)$/i, "") || "Excalidraw Import", modeId: "co-thinker", template: "blank" });
+          const tempStore = new BoardStore(entry.id, true);
+          tempStore.doc.transact(() => {
+            for (const el of els) tempStore.elementsMap.set(el.id, el);
+          }, HUMAN_ORIGIN);
+          setTimeout(() => tempStore.destroy(), 400);
+          setBoards(registry.list());
+          switchBoard(entry.id);
+        } else {
+          engineRef.current.importElements(els);
+        }
+        setStatusMsg(`Imported ${els.length} element(s) from Excalidraw`);
+        return;
+      }
       if (view === "dashboard" || !storeRef.current) {
         const entry = registry.create({ title: file.name.replace(/\.(wb|json)$/i, "") || "Imported Board", modeId: "co-thinker", template: "blank" });
         const tempStore = new BoardStore(entry.id, true);
-        const { importedElements } = importPortableBundle(tempStore, text);
+        const { importedElements, sources: importedSources } = importPortableBundle(tempStore, text);
         registry.update(entry.id, { title: tempStore.getMeta().title, modeId: tempStore.getMeta().modeId });
+        if (importedSources && importedSources.length > 0) {
+          await saveBoardSources(entry.id, importedSources as SourceItem[]);
+        }
         setTimeout(() => tempStore.destroy(), 400);
         setBoards(registry.list());
         switchBoard(entry.id);
         setStatusMsg(`Imported ${importedElements} element(s) from ${file.name}`);
         return;
       }
-      const { importedElements, replay } = importPortableBundle(storeRef.current, text);
-      if (replay && recorderRef.current) recorderRef.current.loadTimeline(replay);
+      const { importedElements, sources: importedSources } = importPortableBundle(storeRef.current, text);
+      if (importedSources && importedSources.length > 0) {
+        setSources(importedSources as SourceItem[]);
+        void saveBoardSources(activeBoardId, importedSources as SourceItem[]);
+      }
       engineRef.current?.fitElements(undefined, 90);
       setStatusMsg(`Imported ${importedElements} element(s) from ${file.name}`);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Failed to import .wb bundle");
+      setStatusMsg(err instanceof Error ? err.message : "Failed to import file");
     }
   };
 
@@ -1211,7 +1561,6 @@ export function App() {
     seedBoardTemplate(storeRef.current, "blank");
     storeRef.current.updateMeta({ title: "Untitled Board" });
     registry.update(activeBoardId, { title: "Untitled Board" });
-    recorderRef.current?.resetBaseline();
     setCaptions([]);
     setWaitingPrompt(null);
     engineRef.current?.animator.removeCursor("coframe-ai");
@@ -1335,6 +1684,25 @@ export function App() {
     <div className={`studio-root${drawerOpen ? " drawer-open" : ""}`}>
       <div ref={mountRef} className="canvas-mount" aria-label="Coframe infinite whiteboard canvas" />
       <audio ref={audioElRef} autoPlay hidden />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              engineRef.current?.insertImageDataUrl(reader.result);
+              setStatusMsg(`Added image "${file.name}"`);
+            }
+          };
+          reader.readAsDataURL(file);
+          e.target.value = "";
+        }}
+      />
 
       {/* Subtle zero-clutter empty board whisper (disappears automatically on first element!) */}
       {(storeRef.current?.getElements().length ?? 0) === 0 && (
@@ -1367,7 +1735,7 @@ export function App() {
             title="Back to Main Dashboard"
             onClick={goHomeDashboard}
           >
-            <span className="brand-mark" aria-hidden="true">C</span>
+            <BrandMark size={26} />
           </button>
           <input
             className="board-title-input"
@@ -1389,7 +1757,7 @@ export function App() {
         </div>
 
         <nav className="mode-group floating-surface" aria-label="AI teammate mode">
-          {(["tutor", "architect", "facilitator", "co-thinker"] as const).map((id) => (
+          {(["tutor", "architect", "facilitator", "co-thinker", "explorer"] as const).map((id) => (
             <button
               key={id}
               type="button"
@@ -1422,27 +1790,10 @@ export function App() {
           <button
             type="button"
             className="top-btn"
-            onClick={() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("room", activeBoardId);
-              void navigator.clipboard?.writeText(url.toString());
-              setStatusMsg("Copied room share link");
-            }}
+            onClick={() => setShareOpen(true)}
           >
             <Users size={15} aria-hidden="true" />
-            Share
-          </button>
-          <button
-            type="button"
-            className="top-btn"
-            aria-pressed={replayOpen}
-            onClick={() => {
-              setReplayOpen((v) => !v);
-              if (recorderRef.current) setReplayDurationMs(recorderRef.current.getDurationMs());
-            }}
-          >
-            <History size={15} aria-hidden="true" />
-            Replay
+            {peers.length > 0 ? `Share (${peers.length + 1})` : "Share"}
           </button>
           <button type="button" className="top-btn connect-accent" onClick={() => setConnectOpen(true)}>
             <Network size={15} aria-hidden="true" />
@@ -1455,7 +1806,7 @@ export function App() {
             onClick={() => setDrawerOpen((v) => !v)}
           >
             <PanelRight size={15} aria-hidden="true" />
-            Teammate
+            {sources.length > 0 ? `Teammate (${sources.length})` : "Teammate"}
           </button>
           <button
             type="button"
@@ -1517,11 +1868,55 @@ export function App() {
         onDelete={() => engineRef.current?.deleteSelected()}
         onBringForward={() => engineRef.current?.bringSelectedForward()}
         onSendBackward={() => engineRef.current?.sendSelectedBackward()}
+        onAlign={(m) => {
+          const n = engineRef.current?.alignSelected(m) ?? 0;
+          if (n > 0) setStatusMsg(`Aligned ${n} elements (${m})`);
+        }}
+        onDistribute={(axis) => {
+          const n = engineRef.current?.distributeSelected(axis) ?? 0;
+          if (n > 0) setStatusMsg(`Distributed ${n} elements ${axis}ly`);
+        }}
+        onGroup={() => {
+          if (engineRef.current?.groupSelected()) setStatusMsg("Grouped selected elements");
+        }}
+        onUngroup={() => {
+          const n = engineRef.current?.ungroupSelected() ?? 0;
+          if (n > 0) setStatusMsg(`Ungrouped ${n} elements`);
+        }}
+        onExportSelection={() => void handleExportPng(selectedIds)}
+        onOpenComments={() => {
+          if (selectedIds[0]) setCommentsTargetId((cur) => (cur === selectedIds[0] ? null : selectedIds[0]!));
+        }}
         onAskAi={() => {
           setDrawerOpen(true);
           void sendAiMessage("Explain or improve the elements I just selected on the board.");
         }}
       />
+
+      {commentsTargetId && (() => {
+        const target = engineRef.current?.store.getElement(commentsTargetId);
+        if (!target) return null;
+        return (
+          <ElementCommentsPanel
+            element={target}
+            onAddComment={(text) => {
+              engineRef.current?.addCommentToElement(target.id, text, localName || "You", "human");
+            }}
+            onToggleResolve={(cid) => engineRef.current?.toggleResolveComment(target.id, cid)}
+            onClose={() => setCommentsTargetId(null)}
+          />
+        );
+      })()}
+
+      {showMinimap && !drawerOpen && engineRef.current && (
+        <Minimap
+          elements={engineRef.current.store.getElements()}
+          camera={engineRef.current.getCamera()}
+          viewportSize={{ w: typeof window !== "undefined" ? window.innerWidth : 1280, h: typeof window !== "undefined" ? window.innerHeight : 720 }}
+          theme={theme}
+          onJump={(wx, wy) => engineRef.current?.panToWorldCenter(wx, wy)}
+        />
+      )}
 
       {/* Floating Ghost Draft Proposal Pills (positioned cleanly BELOW box so text stays 100% readable) */}
       {proposals.map((group) => {
@@ -1586,45 +1981,9 @@ export function App() {
         />
       )}
 
-      {/* Real Interactive Vector Replay Scrubber & Fork (cleanly hides bottom captions strip while open) */}
+      {/* Bottom dock + scrollable live captions */}
       <div className="bottom-region">
-        {replayOpen && (
-          <div className="replay-bar floating-surface" style={{ position: "static", transform: "none" }} aria-label="Session replay timeline">
-            <button
-              type="button"
-              className="tool-btn"
-              style={{ minInlineSize: 28, minBlockSize: 28 }}
-              aria-label={replayPlaying ? "Pause replay" : "Play replay"}
-              onClick={() => {
-                if (replayMs >= replayDurationMs) setReplayMs(0);
-                setReplayPlaying((p) => !p);
-              }}
-            >
-              {replayPlaying ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-            </button>
-            <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, whiteSpace: "nowrap" }}>
-              {formatDurationMs(replayMs)} / {formatDurationMs(replayDurationMs)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={replayDurationMs}
-              step={100}
-              value={Math.min(replayMs, replayDurationMs)}
-              aria-label="Replay timeline position"
-              style={{ flex: 1, accentColor: "var(--secondary)" }}
-              onChange={(e) => {
-                setReplayPlaying(false);
-                handleScrubReplay(Number(e.target.value));
-              }}
-            />
-            <button type="button" className="pill-btn accept" onClick={handleForkReplay}>
-              Fork here
-            </button>
-          </div>
-        )}
-
-        {!replayOpen && !drawerOpen && captionsExpanded && captions.length > 0 && (
+        {!drawerOpen && captionsExpanded && captions.length > 0 && (
           <section className="captions-card floating-surface" aria-label="Scrollable live captions">
             <div className="captions-head">
               <span>Live Captions · {liveActive ? "Voice Live" : voiceReplyEnabled ? "Text + Voice" : "Text Only"} ({captions.length})</span>
@@ -1654,14 +2013,29 @@ export function App() {
               </div>
             </div>
             <div ref={captionsScrollRef} className="captions-scroll">
-              {captions.map((c) => (
-                <div key={c.transcriptId} className="caption-row">
-                  <span className={`caption-source ${c.source}`}>
-                    {c.source === "user" ? "You" : "Coframe AI"}
-                  </span>
-                  <span className="caption-text">{c.text}</span>
-                </div>
-              ))}
+              {captions.map((c) => {
+                const linkedIds = captionLinks[c.transcriptId] ?? [];
+                return (
+                  <div
+                    key={c.transcriptId}
+                    className={`caption-row${linkedIds.length > 0 ? " linked" : ""}`}
+                    onClick={() => {
+                      if (linkedIds.length > 0) engineRef.current?.spotlightElements(linkedIds);
+                    }}
+                    title={linkedIds.length > 0 ? `Click to highlight ${linkedIds.length} drawing(s) from this moment` : undefined}
+                  >
+                    <span className={`caption-source ${c.source}`}>
+                      {c.source === "user" ? "You" : "Coframe AI"}
+                    </span>
+                    <span className="caption-text">
+                      {c.text}
+                      {linkedIds.length > 0 && (
+                        <span className="caption-link-badge">{linkedIds.length} ↗</span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
@@ -1711,6 +2085,27 @@ export function App() {
               onClick={() => canRedo && engineRef.current?.store.redo()}
             >
               <Redo2 size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              aria-label="Insert image"
+              title="Insert image or screenshot"
+              onClick={() => imageInputRef.current?.click()}
+            >
+              <ImagePlus size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="tool-btn"
+              aria-label="Auto-tidy board layout"
+              title="Auto-tidy flow layout (Ctrl+Shift+L)"
+              onClick={() => {
+                const moved = engineRef.current?.tidyBoard() ?? 0;
+                setStatusMsg(moved > 0 ? `Auto-tidied ${moved} element(s)` : "Add two or more unlocked nodes to tidy");
+              }}
+            >
+              <LayoutGrid size={15} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -1804,12 +2199,14 @@ export function App() {
         liveActive={liveActive}
         voiceReplyEnabled={voiceReplyEnabled}
         micLevel={micLevel}
-        pttActive={etiquette === "ptt"}
+        pttActive={etiquette === "ptt" || etiquette === "ask_only"}
         aiBusy={aiBusy}
         aiStateLabel={aiStateLabel}
         visionEnabled={visionEnabled}
         modeId={modeId}
+        responseStyle={responseStyle}
         providerId={providerId}
+        hasBoardElements={(storeRef.current?.getElements().length ?? 0) > 0}
         captions={captions}
         trace={trace}
         memory={memory}
@@ -1831,16 +2228,30 @@ export function App() {
           engineRef.current?.selectIds([id]);
           engineRef.current?.fitElements([id], 180, true);
         }}
+        onHighlightCaption={(transcriptId) => {
+          const ids = captionLinks[transcriptId] ?? [];
+          if (ids.length > 0) engineRef.current?.spotlightElements(ids);
+        }}
+        onUndoLastAiTurn={() => {
+          const removed = engineRef.current?.store.undoAiTurn() ?? 0;
+          setStatusMsg(removed > 0 ? `Removed ${removed} element(s) from last AI turn` : "No AI turn elements to undo");
+        }}
+        captionLinks={captionLinks}
         onModeChange={(m) => {
           setModeId(m);
           engineRef.current?.store.updateMeta({ modeId: m });
           registry.update(activeBoardId, { modeId: m });
         }}
+        onResponseStyleChange={setResponseStyle}
+        onWalkThroughBoard={() => {
+          void sendAiMessage(
+            "Walk me through what's on this board step by step like a human teammate. Use attention_spotlight to dim distractions, attention_walk_edge to trace the arrows as you talk, and camera_pan_to if anything is off screen."
+          );
+        }}
         onSendMessage={(txt) => void sendAiMessage(txt)}
         onTriggerCheckpoint={() => {
           setWaitingPrompt("Sketch your answer directly on the board, then click Done.");
           engineRef.current?.setTool("pen");
-          recorderRef.current?.recordMarker("checkpoint", "User draw checkpoint");
           setStatusMsg("Socratic checkpoint active — pen selected");
         }}
         onSubmitCheckpoint={() => {
@@ -1862,6 +2273,28 @@ export function App() {
           );
         }}
         onDeleteMemory={(id) => engineRef.current?.store.removeMemory(id)}
+        sources={sources}
+        onAddSources={(items) => {
+          setSources((prev) => {
+            const next = [...prev, ...items];
+            sourcesRef.current = next;
+            void saveBoardSources(activeBoardId, next);
+            return next;
+          });
+        }}
+        onRemoveSource={(id) => {
+          setSources((prev) => {
+            const next = prev.filter((s) => s.id !== id);
+            sourcesRef.current = next;
+            void saveBoardSources(activeBoardId, next);
+            return next;
+          });
+        }}
+        onInsertImageToBoard={(dataUrl, name) => {
+          engineRef.current?.insertImageDataUrl(dataUrl);
+          setStatusMsg(`Placed "${name}" on board`);
+        }}
+        onStatus={setStatusMsg}
       />
 
       {/* Right-click context menu */}
@@ -1941,6 +2374,7 @@ export function App() {
         gridStyle={gridStyle}
         defaultStyle={defaultStyle}
         etiquette={etiquette}
+        markerSfxEnabled={markerSfxEnabled}
         onThemeChange={(t) => {
           setTheme(t);
           engineRef.current?.store.updateMeta({ theme: t });
@@ -1954,6 +2388,7 @@ export function App() {
           engineRef.current?.store.updateMeta({ defaultStyle: s });
         }}
         onEtiquetteChange={setEtiquette}
+        onMarkerSfxChange={setMarkerSfxEnabled}
         onExportPng={() => void handleExportPng()}
         onExportSvg={handleExportSvg}
         onExportMarkdown={handleExportMarkdown}
@@ -1962,7 +2397,69 @@ export function App() {
         onClearBoard={handleClearBoard}
       />
 
+      <ShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        roomId={activeBoardId}
+        boardTitle={title}
+        collabConnected={collabConnected}
+        peers={peers}
+        localName={localName}
+        onLocalNameChange={setLocalName}
+        onStatus={setStatusMsg}
+      />
+
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        items={
+          [
+            { id: "tidy-lr", group: "Layout", label: "Auto-Tidy Left to Right", shortcut: "Ctrl+Shift+L", run: () => { const n = engineRef.current?.tidyBoard("LR") ?? 0; setStatusMsg(n > 0 ? `Auto-tidied ${n} element(s) (LR)` : "Nothing to tidy"); } },
+            { id: "tidy-tb", group: "Layout", label: "Auto-Tidy Top to Bottom", run: () => { const n = engineRef.current?.tidyBoard("TB") ?? 0; setStatusMsg(n > 0 ? `Auto-tidied ${n} element(s) (TB)` : "Nothing to tidy"); } },
+            { id: "fit", group: "View", label: "Fit Board to View", run: () => engineRef.current?.fitElements(undefined, 96, true) },
+            { id: "minimap", group: "View", label: showMinimap ? "Hide Minimap" : "Show Minimap", run: () => setShowMinimap((v) => !v) },
+            { id: "undo-ai", group: "AI", label: "Undo Last AI Turn", run: () => { const n = storeRef.current?.undoAiTurn() ?? 0; setStatusMsg(n > 0 ? `Removed ${n} element(s) from last AI turn` : "No AI turn to undo"); } },
+            { id: "drawer", group: "AI", label: drawerOpen ? "Close Teammate Panel" : "Open Teammate Panel", run: () => setDrawerOpen((v) => !v) },
+            { id: "theme-dark", group: "Theme", label: "Theme: Dark", run: () => { setTheme("dark"); engineRef.current?.store.updateMeta({ theme: "dark" }); } },
+            { id: "theme-vellum", group: "Theme", label: "Theme: Sunlit Vellum", run: () => { setTheme("vellum"); engineRef.current?.store.updateMeta({ theme: "vellum" }); } },
+            { id: "theme-paper", group: "Theme", label: "Theme: Crisp Paper", run: () => { setTheme("paper"); engineRef.current?.store.updateMeta({ theme: "paper" }); } },
+            { id: "theme-blue", group: "Theme", label: "Theme: Blueprint", run: () => { setTheme("blueprint"); engineRef.current?.store.updateMeta({ theme: "blueprint" }); } },
+            ...(["tutor", "architect", "facilitator", "co-thinker", "explorer"] as const).map((m) => ({
+              id: `mode-${m}`,
+              group: "Mode",
+              label: `Switch Mode: ${BUILTIN_MODE_PACKS[m].name}`,
+              keywords: BUILTIN_MODE_PACKS[m].audience,
+              run: () => {
+                setModeId(m);
+                engineRef.current?.store.updateMeta({ modeId: m });
+                registry.update(activeBoardId, { modeId: m });
+                setStatusMsg(`Mode set to ${BUILTIN_MODE_PACKS[m].name}`);
+              }
+            })),
+            ...BOARD_TEMPLATE_CATALOG.map((tpl) => ({
+              id: `tpl-${tpl.id}`,
+              group: "Template",
+              label: `New Board: ${tpl.title}`,
+              keywords: `${tpl.category} ${tpl.description}`,
+              run: () => {
+                const created = registry.create({ title: tpl.id === "blank" ? "Untitled Board" : tpl.title, modeId: tpl.modeId, template: tpl.id });
+                setBoards(registry.list());
+                switchBoard(created.id);
+              }
+            })),
+            { id: "imp", group: "File", label: "Import .wb or .excalidraw", run: () => void handleImportBundle() },
+            { id: "exp-png", group: "Export", label: "Export 2× PNG", run: () => void handleExportPng() },
+            { id: "exp-svg", group: "Export", label: "Export Theme-Aware SVG", run: handleExportSvg },
+            { id: "exp-pdf", group: "Export", label: "Printable Study / Plan Sheet (PDF)", run: handleExportPrintPdf },
+            { id: "exp-md", group: "Export", label: "Export Markdown + Mermaid", run: handleExportMarkdown },
+            { id: "exp-wb", group: "Export", label: "Export Portable .wb Bundle (+Sources)", run: handleExportBundle },
+            { id: "share", group: "Collab", label: "Share & Invite / Mint Agent Token", run: () => setShareOpen(true) },
+            { id: "keys", group: "Help", label: "Keyboard Shortcuts", shortcut: "?", run: () => setShortcutsOpen(true) }
+          ] satisfies CommandPaletteItem[]
+        }
+      />
     </div>
   );
 }

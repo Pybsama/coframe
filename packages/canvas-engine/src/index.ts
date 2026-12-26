@@ -1,4 +1,5 @@
 export * from "./themes.js";
+export * from "./rich-render.js";
 export * from "./spatial-index.js";
 export * from "./yjs-store.js";
 export * from "./animator.js";
@@ -6,6 +7,6 @@ export * from "./renderer.js";
 export * from "./snapshot.js";
 export * from "./engine.js";
 export * from "./seed-raft.js";
-export * from "./replay.js";
 export * from "./exporters.js";
+export * from "./excalidraw-import.js";
 export * from "./board-registry.js";

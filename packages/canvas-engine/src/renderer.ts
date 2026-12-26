@@ -7,11 +7,97 @@ import {
   easeInOutCubic,
   easeOutCubic,
   type AnimatedStroke,
+  type EdgeWalk,
+  type EmphasisMark,
   type HighlightRing,
   type LaserTrail,
-  type LiveCursor
+  type LiveCursor,
+  type SpotlightState
 } from "./animator.js";
 import { THEME_PALETTES, type ThemePalette } from "./themes.js";
+import { formatMathText, getCodeTokenColor, parseMarkdownTable, tokenizeCodeLine } from "./rich-render.js";
+
+const roughGenerator = rough.generator();
+const roughOutlineCache = new Map<string, Point[]>();
+
+function flattenRoughDrawableStroke(drawable: ReturnType<typeof roughGenerator.rectangle>): Point[] {
+  const pts: Point[] = [];
+  for (const set of drawable.sets) {
+    if (set.type !== "path") continue;
+    let cx = 0;
+    let cy = 0;
+    for (const op of set.ops) {
+      if (op.op === "move") {
+        cx = op.data[0]!;
+        cy = op.data[1]!;
+        pts.push({ x: cx, y: cy });
+      } else if (op.op === "lineTo") {
+        cx = op.data[0]!;
+        cy = op.data[1]!;
+        pts.push({ x: cx, y: cy });
+      } else if (op.op === "bcurveTo") {
+        const [x1, y1, x2, y2, x3, y3] = op.data;
+        const steps = 6;
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          const bx = u * u * u * cx + 3 * u * u * t * x1! + 3 * u * t * t * x2! + t * t * t * x3!;
+          const by = u * u * u * cy + 3 * u * u * t * y1! + 3 * u * t * t * y2! + t * t * t * y3!;
+          pts.push({ x: bx, y: by });
+        }
+        cx = x3!;
+        cy = y3!;
+      }
+    }
+  }
+  return pts;
+}
+
+/**
+ * Returns the EXACT RoughJS stroke polyline cached per element geometry/seed so animating
+ * sketchy shapes from 0% -> 100% completes seamlessly with ZERO vertex jump at 100%!
+ */
+function getSeamlessSketchOutline(el: BoardElement, strokeColor: string, strokeDash?: number[]): Point[] | null {
+  if (el.style !== "sketchy" || el.type === "code_block" || el.type === "frame" || el.type === "text") {
+    return null;
+  }
+  const key = `${el.id}:${el.type}:${el.seed}:${Math.round(el.x)}:${Math.round(el.y)}:${Math.round(el.w)}:${Math.round(el.h)}:${el.strokeWidth}:${strokeDash?.join(",") ?? ""}`;
+  const cached = roughOutlineCache.get(key);
+  if (cached) return cached;
+  if (roughOutlineCache.size > 600) roughOutlineCache.clear();
+
+  const opts = {
+    seed: el.seed,
+    roughness: el.type === "sticky" ? 0.65 : el.type === "ellipse" ? 1.05 : el.type === "diamond" ? 1.0 : 0.72,
+    bowing: 0.45,
+    disableMultiStroke: true,
+    stroke: strokeColor,
+    strokeWidth: el.strokeWidth,
+    strokeLineDash: strokeDash
+  };
+  let drawable: ReturnType<typeof roughGenerator.rectangle>;
+  if (el.type === "ellipse") {
+    drawable = roughGenerator.ellipse(el.x + el.w / 2, el.y + el.h / 2, el.w, el.h, opts);
+  } else if (el.type === "diamond") {
+    drawable = roughGenerator.polygon(
+      [
+        [el.x + el.w / 2, el.y],
+        [el.x + el.w, el.y + el.h / 2],
+        [el.x + el.w / 2, el.y + el.h],
+        [el.x, el.y + el.h / 2]
+      ],
+      opts
+    );
+  } else {
+    drawable = roughGenerator.rectangle(el.x, el.y, el.w, el.h, opts);
+  }
+  const pts = flattenRoughDrawableStroke(drawable);
+  if (pts.length >= 2) {
+    roughOutlineCache.set(key, pts);
+    return pts;
+  }
+  return null;
+}
 
 export interface SnapGuide {
   axis: "x" | "y";
@@ -113,6 +199,125 @@ export function drawBackgroundGrid(
   ctx.restore();
 }
 
+const DEFAULT_INK_SET = new Set(["#1b1c1a", "#1f2328", "#111827", "#f2f0ed", "#f0f4f8"]);
+const DEFAULT_CARD_FILL_SET = new Set(["#ffffff", "#20221f", "#163654"]);
+const DEFAULT_STICKY_FILL_SET = new Set(["#fff5db", "#fef3c7", "#3b311b", "#243b53"]);
+const DEFAULT_STICKY_STROKE_SET = new Set(["#d9b96b", "#d97706", "#9e7e36", "#627d98", "#1f2328"]);
+const DEFAULT_CODE_FILL_SET = new Set(["#f5f3ef", "#f3f4f6", "#1c1e1b", "#0d2236"]);
+const DEFAULT_AI_ACCENT_SET = new Set(["#00696d", "#6ad5da", "#48b8bd", "#7be0d6"]);
+const DEFAULT_HUMAN_ACCENT_SET = new Set(["#6e2517", "#ffb4a5", "#ffd08a"]);
+const DEFAULT_RED_PEN_SET = new Set(["#ba1a1a", "#ff897d", "#ff8a80"]);
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16)
+  ];
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  const chan = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * chan(rgb[0]) + 0.7152 * chan(rgb[1]) + 0.0722 * chan(rgb[2]);
+}
+
+function isLightHex(hex: string | undefined): boolean | null {
+  if (!hex) return null;
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return null;
+  return relativeLuminance(rgb) > 0.45;
+}
+
+/**
+ * Bidirectionally adapts theme-default element colors across ALL four themes
+ * (`vellum` / `paper` / `dark` / `blueprint`) so switching Dark ↔ Light never leaves
+ * dark-filled AI boxes, unreadable text, or mismatched accent cursors behind.
+ */
+export function resolveElementColors(
+  el: Pick<BoardElement, "type" | "strokeColor" | "fillColor" | "author" | "annotationKind">,
+  theme: BoardTheme
+): { strokeColor: string; fillColor: string | undefined; textColor: string; mutedTextColor: string } {
+  const palette = THEME_PALETTES[theme];
+  const rawStroke = (el.strokeColor ?? "").trim();
+  const normStroke = rawStroke.toLowerCase();
+
+  let strokeColor: string;
+  if (!rawStroke) {
+    strokeColor = el.author.kind === "ai" ? palette.aiAccent : palette.ink;
+  } else if (el.type === "sticky" && DEFAULT_STICKY_STROKE_SET.has(normStroke)) {
+    strokeColor = palette.stickyStroke;
+  } else if (DEFAULT_INK_SET.has(normStroke)) {
+    strokeColor = palette.ink;
+  } else if (DEFAULT_AI_ACCENT_SET.has(normStroke)) {
+    strokeColor = palette.aiAccent;
+  } else if (DEFAULT_HUMAN_ACCENT_SET.has(normStroke)) {
+    strokeColor = palette.humanAccent;
+  } else if (DEFAULT_RED_PEN_SET.has(normStroke)) {
+    strokeColor = palette.redPen;
+  } else {
+    strokeColor = rawStroke;
+  }
+
+  const rawFill = el.fillColor === "transparent" ? undefined : el.fillColor?.trim();
+  const normFill = rawFill?.toLowerCase();
+  let fillColor: string | undefined;
+  if (!rawFill) {
+    fillColor = undefined;
+  } else if (DEFAULT_CARD_FILL_SET.has(normFill!)) {
+    fillColor = palette.cardFill;
+  } else if (DEFAULT_STICKY_FILL_SET.has(normFill!)) {
+    fillColor = palette.stickyFill;
+  } else if (DEFAULT_CODE_FILL_SET.has(normFill!)) {
+    fillColor = palette.codeFill;
+  } else {
+    fillColor = rawFill;
+  }
+
+  const effectiveBg =
+    fillColor ??
+    (el.type === "sticky"
+      ? palette.stickyFill
+      : el.type === "code_block"
+        ? palette.codeFill
+        : el.type === "frame" || el.type === "text"
+          ? palette.bg
+          : palette.cardFill);
+
+  const bgLight = isLightHex(effectiveBg);
+  let textColor =
+    el.type === "text" && rawStroke && !DEFAULT_INK_SET.has(normStroke)
+      ? strokeColor
+      : el.annotationKind === "hint"
+        ? palette.redPen
+        : palette.ink;
+  let mutedTextColor = palette.inkMuted;
+
+  // Hard contrast safeguard: never render dark ink on a dark custom fill (or light ink on a light fill).
+  if (bgLight === false && isLightHex(textColor) === false) {
+    textColor = "#F2F0ED";
+    mutedTextColor = "#C9C1BC";
+  } else if (bgLight === true && isLightHex(textColor) === true) {
+    textColor = "#1B1C1A";
+    mutedTextColor = "#55423F";
+  }
+
+  return { strokeColor, fillColor, textColor, mutedTextColor };
+}
+
+export function resolveAccentColor(color: string, kind: LiveCursor["kind"], theme: BoardTheme): string {
+  const palette = THEME_PALETTES[theme];
+  const norm = color.trim().toLowerCase();
+  if (DEFAULT_AI_ACCENT_SET.has(norm)) return palette.aiAccent;
+  if (DEFAULT_HUMAN_ACCENT_SET.has(norm)) return palette.humanAccent;
+  if (DEFAULT_RED_PEN_SET.has(norm)) return palette.redPen;
+  return kind === "ai" && !color ? palette.aiAccent : color;
+}
+
 export function drawElement(
   ctx: CanvasRenderingContext2D,
   el: BoardElement,
@@ -143,19 +348,9 @@ export function drawElement(
   }
 
   const isSketchy = el.style === "sketchy";
-  const isDarkSurface = theme === "dark" || theme === "blueprint";
-  const rawStroke = el.strokeColor || (el.author.kind === "ai" ? palette.aiAccent : palette.ink);
-  const strokeColor =
-    isDarkSurface && (rawStroke === "#1B1C1A" || rawStroke === "#1f2328") ? palette.ink : rawStroke;
-  const rawFill = el.fillColor === "transparent" ? undefined : el.fillColor;
-  const baseFill =
-    isDarkSurface && rawFill === "#FFFFFF"
-      ? palette.cardFill
-      : isDarkSurface && rawFill === "#FFF5DB"
-        ? palette.stickyFill
-        : isDarkSurface && rawFill === "#F5F3EF"
-          ? palette.codeFill
-          : rawFill;
+  const resolved = resolveElementColors(el, theme);
+  const strokeColor = resolved.strokeColor;
+  const baseFill = resolved.fillColor;
 
   // Real progressive pen-drawing reveal for shapes (replaces flat curtain clip wipe!)
   if (
@@ -205,9 +400,9 @@ export function drawElement(
       ctx.restore();
     }
 
-    // 2. Real progressive perimeter stroke + glowing pen nib spark
+    // 2. Seamless progressive outline (uses EXACT RoughJS vertices on sketchy shapes -> zero snap at 100%!)
     if (el.type !== "text") {
-      const perimeter = computePerimeterPolyline(el);
+      const perimeter = getSeamlessSketchOutline(el, strokeColor, strokeDash) ?? computePerimeterPolyline(el);
       const { partial, tip } = computePolylineTip(perimeter, outlineT);
       if (partial.length >= 2) {
         ctx.save();
@@ -250,7 +445,7 @@ export function drawElement(
         ctx.fillStyle = el.author.kind === "ai" ? palette.aiAccent : palette.inkMuted;
         ctx.fillText(partialEl.text!.toUpperCase(), el.x + 14, el.y + 22);
       } else {
-        drawWrappedText(ctx, partialEl, palette, el.type === "code_block" ? 32 : 14);
+        drawWrappedText(ctx, partialEl, palette, el.type === "code_block" ? 32 : 14, resolved);
       }
       ctx.restore();
     }
@@ -278,6 +473,83 @@ export function drawElement(
       break;
     }
 
+    case "table": {
+      const fill = baseFill ?? palette.cardFill;
+      ctx.save();
+      ctx.shadowColor = theme === "dark" || theme === "blueprint" ? "rgba(0,0,0,0.35)" : "rgba(27,28,26,0.07)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 3;
+      ctx.fillStyle = fill;
+      roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+      ctx.fill();
+      ctx.restore();
+
+      const tbl = parseMarkdownTable(el.text ?? "");
+      const cols = Math.max(1, tbl.headers.length);
+      const totalRows = Math.max(1, 1 + tbl.rows.length);
+      const colW = el.w / cols;
+      const rowH = Math.min(46, Math.max(28, el.h / totalRows));
+
+      // Header row tint
+      ctx.save();
+      roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+      ctx.clip();
+      ctx.fillStyle = palette.aiSoft;
+      ctx.fillRect(el.x, el.y, el.w, rowH);
+
+      // Zebra tint on alternating rows
+      for (let r = 1; r < totalRows; r++) {
+        if (r % 2 === 0) {
+          ctx.fillStyle = theme === "dark" || theme === "blueprint" ? "rgba(255,255,255,0.025)" : "rgba(27,28,26,0.022)";
+          ctx.fillRect(el.x, el.y + r * rowH, el.w, rowH);
+        }
+      }
+
+      // Grid lines
+      ctx.strokeStyle = palette.gridStrong;
+      ctx.lineWidth = 1;
+      for (let r = 1; r < totalRows; r++) {
+        const ry = el.y + r * rowH;
+        ctx.beginPath();
+        ctx.moveTo(el.x, ry);
+        ctx.lineTo(el.x + el.w, ry);
+        ctx.stroke();
+      }
+      for (let c = 1; c < cols; c++) {
+        const rx = el.x + c * colW;
+        ctx.beginPath();
+        ctx.moveTo(rx, el.y);
+        ctx.lineTo(rx, el.y + el.h);
+        ctx.stroke();
+      }
+
+      // Header text & body cells
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.font = `600 12.5px "DM Sans", sans-serif`;
+      ctx.fillStyle = resolved.textColor;
+      tbl.headers.forEach((hText, ci) => {
+        ctx.fillText(hText, el.x + ci * colW + 10, el.y + rowH / 2, Math.max(16, colW - 20));
+      });
+      ctx.font = `400 12.5px "Commissioner", sans-serif`;
+      tbl.rows.forEach((row, ri) => {
+        const cy = el.y + (ri + 1) * rowH + rowH / 2;
+        if (cy > el.y + el.h - 4) return;
+        row.forEach((cell, ci) => {
+          ctx.fillText(cell, el.x + ci * colW + 10, cy, Math.max(16, colW - 20));
+        });
+      });
+      ctx.restore();
+
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = el.strokeWidth;
+      if (strokeDash) ctx.setLineDash(strokeDash);
+      roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      break;
+    }
+
     case "rect":
     case "sticky":
     case "code_block":
@@ -291,6 +563,19 @@ export function drawElement(
             ? palette.codeFill
             : palette.cardFill);
       const border = el.type === "sticky" && el.strokeColor === "#1f2328" ? palette.stickyStroke : strokeColor;
+      const isDarkTheme = theme === "dark" || theme === "blueprint";
+
+      // Subtle tactile elevation shadow for crisp hierarchy
+      if (revealProgress >= 0.99 && el.opacity >= 0.85) {
+        ctx.save();
+        ctx.shadowColor = isDarkTheme ? "rgba(0,0,0,0.34)" : "rgba(27,28,26,0.07)";
+        ctx.shadowBlur = el.type === "sticky" ? 12 : 8;
+        ctx.shadowOffsetY = el.type === "sticky" ? 4 : 2;
+        ctx.fillStyle = fill;
+        roundRect(ctx, el.x, el.y, el.w, el.h, el.type === "sticky" ? 6 : 8);
+        ctx.fill();
+        ctx.restore();
+      }
 
       if (isSketchy && el.type !== "code_block") {
         rc.rectangle(el.x, el.y, el.w, el.h, {
@@ -316,23 +601,81 @@ export function drawElement(
         ctx.setLineDash([]);
       }
 
+      if (el.type === "sticky") {
+        // Subtle corner fold detail for tactile paper feel
+        ctx.save();
+        ctx.fillStyle = isDarkTheme ? "rgba(255,255,255,0.09)" : "rgba(27,28,26,0.07)";
+        ctx.beginPath();
+        ctx.moveTo(el.x + el.w - 14, el.y + el.h);
+        ctx.lineTo(el.x + el.w, el.y + el.h - 14);
+        ctx.lineTo(el.x + el.w - 14, el.y + el.h - 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (el.semanticRole === "quiz_blank") {
+        ctx.font = `600 10px "DM Mono", monospace`;
+        ctx.fillStyle = palette.humanAccent;
+        ctx.fillText("YOUR TURN · DOUBLE-CLICK", el.x + 12, el.y + el.h - 10);
+      }
+
       if (el.type === "subboard_portal") {
         ctx.font = `600 11px "DM Mono", monospace`;
         ctx.fillStyle = palette.aiAccent;
         ctx.fillText("↗ SUB-BOARD", el.x + 14, el.y + el.h - 12);
       }
 
+      if (el.type === "math") {
+        ctx.font = `600 10px "DM Mono", monospace`;
+        ctx.fillStyle = palette.aiAccent;
+        ctx.fillText("∑ FORMULA", el.x + 12, el.y + 15);
+        if (el.text) {
+          const pretty = formatMathText(el.text);
+          ctx.save();
+          ctx.font = `500 ${Math.max(16, el.fontSize + 2)}px "DM Sans", Georgia, serif`;
+          ctx.fillStyle = resolved.textColor;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(pretty, el.x + el.w / 2, el.y + el.h / 2 + 6, Math.max(40, el.w - 28));
+          ctx.restore();
+        }
+        break;
+      }
+
       if (el.type === "code_block") {
-        ctx.fillStyle = "rgba(0, 105, 109, 0.12)";
+        ctx.fillStyle = isDarkTheme ? "rgba(106, 213, 218, 0.12)" : "rgba(0, 105, 109, 0.12)";
         roundRect(ctx, el.x + 1, el.y + 1, el.w - 2, 24, 6);
         ctx.fill();
         ctx.font = `600 10.5px "DM Mono", monospace`;
         ctx.fillStyle = palette.aiAccent;
         ctx.fillText((el.language ?? "code").toUpperCase(), el.x + 12, el.y + 16);
+
+        if (el.text) {
+          ctx.save();
+          ctx.font = `400 12.5px "DM Mono", monospace`;
+          ctx.textBaseline = "top";
+          const codeLines = el.text.split(/\r?\n/);
+          const maxRight = el.x + el.w - 10;
+          for (let li = 0; li < codeLines.length; li++) {
+            const ly = el.y + 34 + li * 19;
+            if (ly > el.y + el.h - 14) break;
+            let cx = el.x + 12;
+            const tokens = tokenizeCodeLine(codeLines[li]!, el.language);
+            for (const tok of tokens) {
+              if (cx >= maxRight) break;
+              ctx.fillStyle = getCodeTokenColor(tok.kind, isDarkTheme);
+              ctx.fillText(tok.text, cx, ly);
+              cx += ctx.measureText(tok.text).width;
+            }
+          }
+          ctx.restore();
+        }
+        break;
       }
 
       if (el.text) {
-        drawWrappedText(ctx, el, palette, el.type === "code_block" ? 32 : 14);
+        drawWrappedText(ctx, el, palette, 14, resolved);
       }
       break;
     }
@@ -387,7 +730,7 @@ export function drawElement(
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      if (el.text) drawWrappedText(ctx, el, palette);
+      if (el.text) drawWrappedText(ctx, el, palette, 14, resolved);
       break;
     }
 
@@ -422,7 +765,7 @@ export function drawElement(
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      if (el.text) drawWrappedText(ctx, el, palette);
+      if (el.text) drawWrappedText(ctx, el, palette, 14, resolved);
       break;
     }
 
@@ -436,7 +779,7 @@ export function drawElement(
           ctx.fill();
           ctx.stroke();
         }
-        drawWrappedText(ctx, el, palette, 4);
+        drawWrappedText(ctx, el, palette, 4, resolved);
       }
       break;
     }
@@ -464,15 +807,29 @@ export function drawElement(
       ctx.lineWidth = el.strokeWidth;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      if (strokeDash) ctx.setLineDash(strokeDash);
-
-      ctx.beginPath();
-      ctx.moveTo(partial[0]!.x, partial[0]!.y);
-      for (let i = 1; i < partial.length; i++) {
-        ctx.lineTo(partial[i]!.x, partial[i]!.y);
+      if (isSketchy && revealProgress >= 1) {
+        rc.linearPath(
+          partial.map((p) => [p.x, p.y] as [number, number]),
+          {
+            seed: el.seed,
+            roughness: 0.65,
+            bowing: 0.35,
+            disableMultiStroke: true,
+            stroke: strokeColor,
+            strokeWidth: el.strokeWidth,
+            strokeLineDash: strokeDash
+          }
+        );
+      } else {
+        if (strokeDash) ctx.setLineDash(strokeDash);
+        ctx.beginPath();
+        ctx.moveTo(partial[0]!.x, partial[0]!.y);
+        for (let i = 1; i < partial.length; i++) {
+          ctx.lineTo(partial[i]!.x, partial[i]!.y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
-      ctx.stroke();
-      ctx.setLineDash([]);
 
       if (revealProgress < 0.86) {
         ctx.save();
@@ -512,8 +869,12 @@ export function drawElement(
         ctx.font = `500 12px "DM Mono", monospace`;
         const tw = ctx.measureText(el.text).width;
         ctx.fillStyle = palette.bg;
-        roundRect(ctx, bestMid.x - tw / 2 - 5, bestMid.y - 11, tw + 10, 20, 4);
+        roundRect(ctx, bestMid.x - tw / 2 - 6, bestMid.y - 11, tw + 12, 20, 5);
         ctx.fill();
+        ctx.strokeStyle = palette.gridStrong;
+        ctx.lineWidth = 1;
+        roundRect(ctx, bestMid.x - tw / 2 - 6, bestMid.y - 11, tw + 12, 20, 5);
+        ctx.stroke();
         ctx.fillStyle = palette.ink;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -534,6 +895,26 @@ export function drawElement(
     ctx.fillText("LOCK", el.x + el.w - 32, el.y - 6);
   }
 
+  const rawComments = el.meta?.comments;
+  if (Array.isArray(rawComments)) {
+    const openCount = rawComments.filter((c) => c && typeof c === "object" && !(c as { resolved?: boolean }).resolved).length;
+    if (openCount > 0) {
+      const bx = el.x + el.w - 10;
+      const by = el.y - 4;
+      ctx.save();
+      ctx.fillStyle = palette.humanAccent;
+      ctx.beginPath();
+      ctx.arc(bx, by, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = `700 10px "DM Mono", monospace`;
+      ctx.fillStyle = theme === "dark" || theme === "blueprint" ? "#161715" : "#FFFFFF";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(openCount), bx, by + 0.5);
+      ctx.restore();
+    }
+  }
+
   ctx.restore();
 }
 
@@ -541,15 +922,17 @@ function drawWrappedText(
   ctx: CanvasRenderingContext2D,
   el: BoardElement,
   palette: ThemePalette,
-  pad = 14
+  pad = 14,
+  resolvedText?: { textColor: string; mutedTextColor: string }
 ): void {
   if (!el.text) return;
   const isMono = el.type === "code_block" || el.type === "math";
   const fontSize = el.type === "code_block" ? 13 : el.fontSize;
   const fontFamily = isMono ? `"DM Mono", monospace` : `"Commissioner", "DM Sans", sans-serif`;
   ctx.font = `${el.type === "rect" || el.type === "diamond" ? "500" : "400"} ${fontSize}px ${fontFamily}`;
-  ctx.fillStyle =
-    el.type === "text" && el.strokeColor !== "#1f2328"
+  ctx.fillStyle = resolvedText
+    ? resolvedText.textColor
+    : el.type === "text" && el.strokeColor !== "#1f2328"
       ? el.strokeColor
       : el.annotationKind === "hint"
         ? palette.redPen
@@ -599,7 +982,7 @@ function drawWrappedText(
         ctx.font = `600 ${fontSize}px "DM Sans", sans-serif`;
       } else if (i === 1 && el.type === "rect") {
         ctx.font = `400 ${Math.max(12, fontSize - 2)}px "DM Mono", monospace`;
-        ctx.fillStyle = palette.inkMuted;
+        ctx.fillStyle = resolvedText ? resolvedText.mutedTextColor : palette.inkMuted;
       }
       ctx.fillText(line, el.x + pad, y, maxWidth);
     }
@@ -679,9 +1062,58 @@ export function drawLiveOverlay(
   draftStroke: BoardElement | null,
   now = performance.now(),
   marqueeRect: { x: number; y: number; w: number; h: number } | null = null,
-  snapGuides: SnapGuide[] = []
+  snapGuides: SnapGuide[] = [],
+  emphasisMarks: EmphasisMark[] = [],
+  edgeWalks: EdgeWalk[] = [],
+  spotlight: SpotlightState | null = null,
+  spotlightElements: BoardElement[] = [],
+  viewportWorld?: { x: number; y: number; w: number; h: number }
 ): void {
   const palette = THEME_PALETTES[theme];
+
+  // Spotlight focus veil: gently dims background nodes while keeping target cluster razor crisp!
+  if (spotlight && spotlightElements.length > 0 && viewportWorld) {
+    const elapsed = now - spotlight.startedAt;
+    const t = Math.min(1, elapsed / spotlight.durationMs);
+    const fadeIn = Math.min(1, elapsed / 260);
+    const fadeOut = t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
+    const veilAlpha = 0.58 * fadeIn * fadeOut;
+    if (veilAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = veilAlpha;
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(viewportWorld.x - 40, viewportWorld.y - 40, viewportWorld.w + 80, viewportWorld.h + 80);
+      ctx.restore();
+
+      const accent = resolveAccentColor(spotlight.color, "ai", theme);
+      for (const el of spotlightElements) {
+        drawElement(ctx, el, theme, 1, 1);
+        ctx.save();
+        ctx.globalAlpha = 0.42 * fadeIn * fadeOut;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2.4 / camera.zoom;
+        roundRect(ctx, el.x - 6 / camera.zoom, el.y - 6 / camera.zoom, el.w + 12 / camera.zoom, el.h + 12 / camera.zoom, 12 / camera.zoom);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (spotlight.label) {
+        const first = spotlightElements[0]!;
+        ctx.save();
+        ctx.globalAlpha = fadeIn * fadeOut;
+        ctx.font = `600 ${12 / camera.zoom}px "DM Sans", sans-serif`;
+        const tw = ctx.measureText(spotlight.label).width;
+        const lx = first.x;
+        const ly = first.y - 28 / camera.zoom;
+        ctx.fillStyle = accent;
+        roundRect(ctx, lx, ly, tw + 16 / camera.zoom, 22 / camera.zoom, 11 / camera.zoom);
+        ctx.fill();
+        ctx.fillStyle = isLightHex(accent) ? "#1B1C1A" : "#FFFFFF";
+        ctx.textBaseline = "middle";
+        ctx.fillText(spotlight.label, lx + 8 / camera.zoom, ly + 11 / camera.zoom);
+        ctx.restore();
+      }
+    }
+  }
 
   // Magnetic alignment snap guides while dragging human shapes
   if (snapGuides.length > 0) {
@@ -751,6 +1183,7 @@ export function drawLiveOverlay(
 
   // Red-pen spotlight circles — draw themselves with a brisk 360° hand sweep first!
   for (const r of rings) {
+    const ringColor = resolveAccentColor(r.color, "ai", theme);
     const elapsed = now - r.startedAt;
     const t = Math.min(1, elapsed / r.durationMs);
     const sweepT = easeOutCubic(Math.min(1, elapsed / 340));
@@ -758,7 +1191,7 @@ export function drawLiveOverlay(
     const pulse = sweepT >= 1 ? 1 + Math.sin(t * Math.PI * 3.5) * 0.032 : 1;
     ctx.save();
     ctx.globalAlpha = Math.max(0, alpha);
-    ctx.strokeStyle = r.color;
+    ctx.strokeStyle = ringColor;
     ctx.lineWidth = 2.6 / camera.zoom;
     ctx.setLineDash([8 / camera.zoom, 6 / camera.zoom]);
     ctx.lineCap = "round";
@@ -784,14 +1217,182 @@ export function drawLiveOverlay(
       ctx.fillStyle = palette.humanSoft;
       roundRect(ctx, lx, ly - 10 / camera.zoom, tw + 16 / camera.zoom, 22 / camera.zoom, 11 / camera.zoom);
       ctx.fill();
-      ctx.strokeStyle = r.color;
+      ctx.strokeStyle = ringColor;
       ctx.lineWidth = 1 / camera.zoom;
       ctx.stroke();
-      ctx.fillStyle = r.color;
+      ctx.fillStyle = ringColor;
       ctx.textBaseline = "middle";
       ctx.fillText(r.label, lx + 8 / camera.zoom, ly + 1 / camera.zoom);
     }
     ctx.restore();
+  }
+
+  // Real animated human emphasis marks: check, cross, wavy underline, marker swipe, circle, hint, point!
+  for (const m of emphasisMarks) {
+    const color = resolveAccentColor(m.color, "ai", theme);
+    const elapsed = now - m.startedAt;
+    const t = Math.min(1, elapsed / m.durationMs);
+    const drawT = easeOutCubic(Math.min(1, elapsed / 380));
+    const alpha = t < 0.8 ? 1 : Math.max(0, 1 - (t - 0.8) / 0.2);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.strokeStyle = color;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    if (m.kind === "highlight") {
+      // Wide translucent highlighter swipe left-to-right behind key content
+      ctx.globalAlpha = Math.max(0, alpha * 0.28);
+      ctx.fillStyle = color;
+      roundRect(ctx, m.x - 4, m.y - 2, (m.w + 8) * drawT, m.h + 4, 6);
+      ctx.fill();
+    } else if (m.kind === "underline") {
+      // Expressive wavy hand-drawn underline beneath node
+      const startX = m.x + 2;
+      const endX = m.x + m.w - 2;
+      const baseY = m.y + m.h + 9 / camera.zoom;
+      const span = (endX - startX) * drawT;
+      const steps = 20;
+      ctx.lineWidth = 3 / camera.zoom;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const px = startX + (span * i) / steps;
+        const py = baseY + Math.sin(i * 1.15) * (2.6 / camera.zoom);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    } else if (m.kind === "check") {
+      // Animated checkmark beside top-right corner
+      const bx = m.x + m.w - 10 / camera.zoom;
+      const by = m.y - 8 / camera.zoom;
+      const size = 26 / camera.zoom;
+      const p1 = { x: bx, y: by + size * 0.48 };
+      const p2 = { x: bx + size * 0.36, y: by + size * 0.86 };
+      const p3 = { x: bx + size, y: by + size * 0.12 };
+      ctx.fillStyle = palette.bg;
+      ctx.beginPath();
+      ctx.arc(bx + size * 0.5, by + size * 0.5, size * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 3.2 / camera.zoom;
+      ctx.beginPath();
+      const firstT = Math.min(1, drawT * 2);
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p1.x + (p2.x - p1.x) * firstT, p1.y + (p2.y - p1.y) * firstT);
+      if (drawT > 0.5) {
+        const secondT = (drawT - 0.5) * 2;
+        ctx.lineTo(p2.x + (p3.x - p2.x) * secondT, p2.y + (p3.y - p2.y) * secondT);
+      }
+      ctx.stroke();
+    } else if (m.kind === "cross") {
+      // Bold two-stroke red X slash across node
+      ctx.lineWidth = 3.4 / camera.zoom;
+      const pad = 8 / camera.zoom;
+      const s1 = Math.min(1, drawT * 2);
+      ctx.beginPath();
+      ctx.moveTo(m.x + pad, m.y + pad);
+      ctx.lineTo(m.x + pad + (m.w - pad * 2) * s1, m.y + pad + (m.h - pad * 2) * s1);
+      ctx.stroke();
+      if (drawT > 0.5) {
+        const s2 = (drawT - 0.5) * 2;
+        ctx.beginPath();
+        ctx.moveTo(m.x + m.w - pad, m.y + pad);
+        ctx.lineTo(m.x + m.w - pad - (m.w - pad * 2) * s2, m.y + pad + (m.h - pad * 2) * s2);
+        ctx.stroke();
+      }
+    } else if (m.kind === "point") {
+      // Soft radiating beacon ring at target center
+      const cx = m.x + m.w / 2;
+      const cy = m.y + m.h / 2;
+      const r = (18 + Math.sin(elapsed * 0.008) * 6) / camera.zoom;
+      ctx.lineWidth = 2.2 / camera.zoom;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = Math.max(0, alpha * 0.16);
+      ctx.fillStyle = color;
+      ctx.fill();
+    } else {
+      // circle / hint: expressive hand-drawn ellipse loop
+      const cx = m.x + m.w / 2;
+      const cy = m.y + m.h / 2;
+      const rx = m.w / 2 + 20 / camera.zoom;
+      const ry = m.h / 2 + 16 / camera.zoom;
+      const pulse = drawT >= 1 ? 1 + Math.sin(t * Math.PI * 3.5) * 0.025 : 1;
+      ctx.lineWidth = 2.6 / camera.zoom;
+      ctx.setLineDash([8 / camera.zoom, 5 / camera.zoom]);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * pulse, ry * pulse, 0, -Math.PI * 0.68, -Math.PI * 0.68 + drawT * Math.PI * 2.08);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (m.label && drawT > 0.55) {
+      const lblAlpha = Math.min(1, (drawT - 0.55) / 0.45);
+      ctx.globalAlpha = Math.max(0, alpha * lblAlpha);
+      ctx.font = `600 ${12 / camera.zoom}px "DM Sans", sans-serif`;
+      const tw = ctx.measureText(m.label).width;
+      const lx = m.x + m.w * 0.7;
+      const ly = m.y - 24 / camera.zoom;
+      ctx.fillStyle = palette.humanSoft;
+      roundRect(ctx, lx, ly - 10 / camera.zoom, tw + 16 / camera.zoom, 22 / camera.zoom, 11 / camera.zoom);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1 / camera.zoom;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.textBaseline = "middle";
+      ctx.fillText(m.label, lx + 8 / camera.zoom, ly + 1 / camera.zoom);
+    }
+    ctx.restore();
+  }
+
+  // Animated flow-packet walks gliding along existing arrows
+  for (const w of edgeWalks) {
+    const color = resolveAccentColor(w.color, "ai", theme);
+    const elapsed = now - w.startedAt;
+    const t = Math.min(1, elapsed / w.durationMs);
+    const travelT = easeInOutCubic(Math.min(1, t / 0.88));
+    const fade = t < 0.88 ? 1 : Math.max(0, 1 - (t - 0.88) / 0.12);
+    const { partial, tip } = computePolylineTip(w.points, travelT);
+    if (partial.length >= 2) {
+      ctx.save();
+      ctx.globalAlpha = fade * 0.65;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 4.5 / camera.zoom;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(partial[0]!.x, partial[0]!.y);
+      for (let i = 1; i < partial.length; i++) ctx.lineTo(partial[i]!.x, partial[i]!.y);
+      ctx.stroke();
+
+      // Glowing traveling packet dot
+      ctx.globalAlpha = fade * 0.28;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 13 / camera.zoom, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = fade;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 5.5 / camera.zoom, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (w.label) {
+        ctx.font = `600 ${11.5 / camera.zoom}px "DM Sans", sans-serif`;
+        const tw = ctx.measureText(w.label).width;
+        const lx = tip.x + 10 / camera.zoom;
+        const ly = tip.y - 22 / camera.zoom;
+        ctx.fillStyle = color;
+        roundRect(ctx, lx, ly, tw + 14 / camera.zoom, 20 / camera.zoom, 10 / camera.zoom);
+        ctx.fill();
+        ctx.fillStyle = isLightHex(color) ? "#1B1C1A" : "#FFFFFF";
+        ctx.textBaseline = "middle";
+        ctx.fillText(w.label, lx + 7 / camera.zoom, ly + 10 / camera.zoom);
+      }
+      ctx.restore();
+    }
   }
 
   // Laser trails
@@ -811,41 +1412,118 @@ export function drawLiveOverlay(
     ctx.restore();
   }
 
-  // Multiplayer & AI Cursors (with glowing nib ripple when actively drawing!)
+  // Multiplayer & AI Cursors (live body language: voice waveform halo, thinking shimmer, angled marker nib + motion trail!)
   for (const c of cursors) {
+    const cursorColor = resolveAccentColor(c.color, c.kind, theme);
+    const labelTextColor = isLightHex(cursorColor) === true ? "#1B1C1A" : "#FFFFFF";
+
+    // Subtle tapered ink motion ribbon behind fast AI drawing sweeps
+    if (c.trail && c.trail.length > 2) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = cursorColor;
+      for (let i = 1; i < c.trail.length; i++) {
+        const prev = c.trail[i - 1]!;
+        const curr = c.trail[i]!;
+        const age = Math.max(0, 1 - (now - curr.at) / 260);
+        ctx.globalAlpha = age * 0.24;
+        ctx.lineWidth = (age * 3.5) / camera.zoom;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(curr.x, curr.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     ctx.save();
     const s = 1 / camera.zoom;
     ctx.translate(c.x, c.y);
     ctx.scale(s, s);
-    if (c.penDown) {
-      ctx.fillStyle = c.color;
-      ctx.globalAlpha = 0.22;
+
+    // Live speaking / listening / thinking aura so your eyes never have to leave the board!
+    if (c.kind === "ai" && c.activity === "speaking") {
+      const amp = Math.max(0.18, c.audioLevel ?? 0.35);
+      const pulse = 1 + Math.sin(now * 0.012) * 0.12;
+      ctx.fillStyle = cursorColor;
+      ctx.globalAlpha = 0.12 + amp * 0.14;
       ctx.beginPath();
-      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.arc(4, 6, (15 + amp * 16) * pulse, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = cursorColor;
+      ctx.globalAlpha = 0.48;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(4, 6, (12 + amp * 20) * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    } else if (c.kind === "ai" && c.activity === "thinking") {
+      const breathe = 0.5 + 0.5 * Math.sin(now * 0.006);
+      ctx.strokeStyle = cursorColor;
+      ctx.globalAlpha = 0.22 + breathe * 0.38;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(4, 6, 13 + breathe * 6, now * 0.002, now * 0.002 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    } else if (c.kind === "ai" && c.activity === "listening") {
+      const breathe = 0.5 + 0.5 * Math.sin(now * 0.0035);
+      ctx.strokeStyle = cursorColor;
+      ctx.globalAlpha = 0.18 + breathe * 0.16;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(4, 6, 11 + breathe * 4, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    // Pointer arrow
-    ctx.fillStyle = c.color;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0, 17);
-    ctx.lineTo(5, 13);
-    ctx.lineTo(13, 12);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = "#FFFFFF";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+
+    if (c.penDown) {
+      // Tactile contact glow + angled felt-tip marker silhouette
+      ctx.fillStyle = cursorColor;
+      ctx.globalAlpha = 0.24;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.save();
+      ctx.rotate(-0.18);
+      ctx.fillStyle = cursorColor;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(6, -12);
+      ctx.lineTo(14, -7);
+      ctx.lineTo(5, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      // Pointer arrow
+      ctx.fillStyle = cursorColor;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 17);
+      ctx.lineTo(5, 13);
+      ctx.lineTo(13, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
 
     // Name + status pill
     const label = c.statusLabel ? `${c.displayName} · ${c.statusLabel}` : c.displayName;
     ctx.font = `600 12px "DM Sans", sans-serif`;
     const tw = ctx.measureText(label).width;
     roundRect(ctx, 14, 14, tw + 16, 24, 12);
-    ctx.fillStyle = c.color;
+    ctx.fillStyle = cursorColor;
     ctx.fill();
-    ctx.fillStyle = "#FFFFFF";
+    ctx.fillStyle = labelTextColor;
     ctx.textBaseline = "middle";
     ctx.fillText(label, 22, 26);
     ctx.restore();

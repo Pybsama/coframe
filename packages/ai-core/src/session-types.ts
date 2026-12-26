@@ -15,6 +15,7 @@ export interface SessionInitConfig {
   language?: string;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   outputModality?: "audio" | "text";
+  responseStyle?: "concise" | "balanced" | "deep";
   /** True only when user clicked Live voice (requests microphone). False lets typed turns still receive voice + text! */
   requireMic?: boolean;
   duplexKnobs?: DuplexKnobs;
@@ -51,9 +52,10 @@ export interface LiveBoardSession {
   connect(config: SessionInitConfig): Promise<void>;
   sendAudioChunk(pcm16kBase64: string): void;
   sendVisionFrame(jpegBase64: string, meta: VisionFrameMeta): void;
-  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff } | { kind: "deictic"; context: DeicticContext }): void;
+  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff; proactive?: boolean } | { kind: "deictic"; context: DeicticContext }): void;
   sendTextTurn(text: string, mode: "queue" | "immediate"): Promise<void>;
   sendToolResult(callId: string, name: string, result: unknown, isError?: boolean): Promise<void>;
+  updateSystemInstruction?(instruction: string): void;
   setMicMuted(muted: boolean): void;
   setVisionEnabled(enabled: boolean): void;
   disconnect(reason: "complete" | "detach"): Promise<void>;

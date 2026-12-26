@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a reproducible bug in Coframe.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Coframe on ...
+        2. Select provider ...
+        3. Click ...
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - Web App (dev / Vite)
+        - Self-hosted Docker
+        - Desktop App (Tauri v2)
+        - MCP / Server API
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: e.g. Windows 11, Chrome 145, Node 24.16

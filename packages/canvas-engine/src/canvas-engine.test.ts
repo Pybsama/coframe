@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { AnimationController, computePerimeterPolyline, computePolylineTip } from "./animator.js";
+import { AnimationController, computePerimeterPolyline, computePolylineTip, estimateNaturalDrawDuration } from "./animator.js";
 import { exportPortableBundle, exportToMarkdown, exportToMermaid, importPortableBundle, parseMermaidToActions } from "./exporters.js";
-import { ReplayRecorder } from "./replay.js";
+import { resolveAccentColor, resolveElementColors } from "./renderer.js";
 import { exportElementsAsSvg } from "./snapshot.js";
 import { seedSampleRaftBoard } from "./seed-raft.js";
 import { BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
@@ -41,53 +41,39 @@ describe("@coframe/canvas-engine", () => {
     store2.destroy();
   });
 
-  it("records real Yjs deltas and forks cleanly at an earlier timestamp", async () => {
-    const store = new BoardStore("test-replay", false);
-    const recorder = new ReplayRecorder(store);
-    store.upsertElement(
-      {
-        id: "r1",
-        type: "rect",
-        x: 0,
-        y: 0,
-        w: 120,
-        h: 60,
-        rotation: 0,
-        zIndex: 1,
-        layer: "committed",
-        style: "sketchy",
-        seed: 1,
-        strokeColor: "#00696D",
-        fillColor: "#FFFFFF",
-        strokeWidth: 2,
-        strokeDash: "solid",
-        opacity: 1,
-        locked: false,
-        tags: [],
-        author: { kind: "human", peerId: "u", displayName: "You" },
-        text: "Step 1",
-        fontSize: 14,
-        textAlign: "left",
-        startArrow: "none",
-        endArrow: "arrow",
-        createdAt: 1,
-        updatedAt: 1
-      },
-      HUMAN_ORIGIN
-    );
-    const tMid = recorder.getDurationMs();
-    const docEarly = recorder.reconstructDocAt(tMid);
-    expect(docEarly.getMap("elements").size).toBe(1);
-    docEarly.destroy();
+  it("adapts element and cursor colors bidirectionally between Dark, Blueprint, Paper, and Vellum", () => {
+    const darkCreatedCard = {
+      type: "rect" as const,
+      strokeColor: "#6AD5DA",
+      fillColor: "#20221F",
+      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" }
+    };
+    const onVellum = resolveElementColors(darkCreatedCard, "vellum");
+    expect(onVellum.fillColor).toBe("#FFFFFF");
+    expect(onVellum.strokeColor).toBe("#00696D");
+    expect(onVellum.textColor).toBe("#1B1C1A");
 
-    const forkBytes = recorder.forkSnapshotAt(tMid, "fork_1", "Forked Lesson");
-    const forked = new BoardStore("fork_1", false, forkBytes);
-    expect(forked.getMeta().title).toBe("Forked Lesson");
-    expect(forked.getElements().length).toBe(1);
+    const lightCreatedCard = {
+      type: "rect" as const,
+      strokeColor: "#00696D",
+      fillColor: "#FFFFFF",
+      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" }
+    };
+    const onDark = resolveElementColors(lightCreatedCard, "dark");
+    expect(onDark.fillColor).toBe("#20221F");
+    expect(onDark.strokeColor).toBe("#6AD5DA");
+    expect(onDark.textColor).toBe("#F2F0ED");
 
-    recorder.destroy();
-    store.destroy();
-    forked.destroy();
+    const customDarkFill = {
+      type: "rect" as const,
+      strokeColor: "#1B1C1A",
+      fillColor: "#181818",
+      author: { kind: "human" as const, peerId: "u", displayName: "You" }
+    };
+    expect(resolveElementColors(customDarkFill, "vellum").textColor).toBe("#F2F0ED");
+
+    expect(resolveAccentColor("#6AD5DA", "ai", "vellum")).toBe("#00696D");
+    expect(resolveAccentColor("#00696D", "ai", "dark")).toBe("#6AD5DA");
   });
 
   it("handles epoch barge-in: snap-commits strokes >=70% and fades <70%", () => {
@@ -121,14 +107,23 @@ describe("@coframe/canvas-engine", () => {
       updatedAt: 0
     };
 
-    const s1 = anim.addStroke(baseEl, 1, 500, () => undefined, "coframe-ai", 0);
-    const s2 = anim.addStroke({ ...baseEl, id: "s_b" }, 1, 500, () => undefined, "coframe-ai", 0);
+    let s1Done = 0;
+    let s2Done = 0;
+    const s1 = anim.addStroke(baseEl, 1, 500, () => { s1Done++; }, "coframe-ai", 0);
+    const s2 = anim.addStroke({ ...baseEl, id: "s_b" }, 1, 500, () => { s2Done++; }, "coframe-ai", 0);
     s1.progress = 0.82;
     s2.progress = 0.25;
 
     anim.cancelEpoch(1, (el) => committed.push(el.id));
     expect(committed).toEqual(["s_a"]);
+    expect(s1Done).toBe(1);
     expect(s2.cancelling).toBe(true);
+    // Regression: once a cancelled <40% stroke finishes fading out, onComplete MUST still fire
+    // so ActionQueue.drawChain never permanently deadlocks on barge-in!
+    anim.tick(200, 150);
+    expect(s2Done).toBe(1);
+    expect(s1Done).toBe(1);
+    expect(anim.strokes.length).toBe(0);
   });
 
   it("traces shape perimeter accurately and moves the AI pen cursor along the active stroke tip", () => {
@@ -176,5 +171,139 @@ describe("@coframe/canvas-engine", () => {
     expect(cur.penDown).toBe(true);
     expect(cur.statusLabel).toBe("Drawing");
     expect(cur.targetX).toBeGreaterThan(150);
+  });
+
+  it("undoes only the last AI turnEpoch without deleting human elements or earlier AI turns", () => {
+    const store = new BoardStore("test-undo-ai", false);
+    const base = {
+      x: 0,
+      y: 0,
+      w: 120,
+      h: 60,
+      rotation: 0,
+      zIndex: 1,
+      layer: "committed" as const,
+      style: "crisp" as const,
+      seed: 1,
+      strokeColor: "#00696D",
+      fillColor: "#FFFFFF",
+      strokeWidth: 2,
+      strokeDash: "solid" as const,
+      opacity: 1,
+      locked: false,
+      tags: [],
+      fontSize: 14,
+      textAlign: "left" as const,
+      startArrow: "none" as const,
+      endArrow: "arrow" as const,
+      createdAt: 0,
+      updatedAt: 0
+    };
+    store.upsertElement({ ...base, id: "h1", type: "rect", author: { kind: "human", peerId: "u", displayName: "You" }, text: "Human" }, HUMAN_ORIGIN);
+    store.upsertElement({ ...base, id: "a1", type: "rect", turnEpoch: 1, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 1" }, "coframe:ai", "owner");
+    store.upsertElement({ ...base, id: "a2", type: "rect", turnEpoch: 2, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 2" }, "coframe:ai", "owner");
+
+    const removed = store.undoAiTurn();
+    expect(removed).toBe(1);
+    expect(store.getElement("h1")).toBeDefined();
+    expect(store.getElement("a1")).toBeDefined();
+    expect(store.getElement("a2")).toBeUndefined();
+    store.destroy();
+  });
+
+  it("scales draw duration naturally by perimeter and expires emphasis, edge walks, and spotlight", () => {
+    const small = estimateNaturalDrawDuration({ type: "text", w: 80, h: 28 });
+    const card = estimateNaturalDrawDuration({ type: "rect", w: 220, h: 90 });
+    const frame = estimateNaturalDrawDuration({ type: "frame", w: 680, h: 420 });
+    expect(small).toBeLessThan(card);
+    expect(card).toBeLessThan(frame);
+
+    const anim = new AnimationController();
+    anim.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", 50, 50, "Listening", 0);
+    anim.setCursorActivity("coframe-ai", "speaking", "Speaking", 0.6);
+    expect(anim.hasActiveAnimations()).toBe(true);
+
+    anim.addEmphasis("check", { x: 10, y: 10, w: 100, h: 60 }, "#1F6E43", 500, "Nice", 0);
+    anim.addEdgeWalk([{ x: 0, y: 0 }, { x: 100, y: 0 }], "#00696D", 600, "req", 0);
+    anim.setSpotlight(["n1"], "#00696D", 700, "Focus", 0);
+    expect(anim.emphasisMarks.length).toBe(1);
+    expect(anim.edgeWalks.length).toBe(1);
+    expect(anim.spotlight).not.toBeNull();
+
+    anim.tick(800, 16);
+    expect(anim.emphasisMarks.length).toBe(0);
+    expect(anim.edgeWalks.length).toBe(0);
+    expect(anim.spotlight).toBeNull();
+  });
+
+  it("renders table/math/code helpers, theme-aware SVG export, Excalidraw import, print HTML, and .wb sources", async () => {
+    const { formatMathText, parseMarkdownTable, tokenizeCodeLine } = await import("./rich-render.js");
+    const { parseExcalidrawToElements } = await import("./excalidraw-import.js");
+    const { exportBoardPrintHtml } = await import("./exporters.js");
+
+    const tbl = parseMarkdownTable("| A | B |\n| --- | --- |\n| 1 | 2 |");
+    expect(tbl.headers).toEqual(["A", "B"]);
+    expect(tbl.rows).toEqual([["1", "2"]]);
+
+    const math = formatMathText("\\frac{1}{2} + \\sqrt{x^2} \\rightarrow \\pi");
+    expect(math).toContain("1/2");
+    expect(math).toContain("√(x²)");
+    expect(math).toContain("→ π");
+
+    const toks = tokenizeCodeLine("const count = 42; // total");
+    expect(toks.some((t) => t.kind === "keyword" && t.text === "const")).toBe(true);
+    expect(toks.some((t) => t.kind === "number" && t.text === "42")).toBe(true);
+    expect(toks.some((t) => t.kind === "comment")).toBe(true);
+
+    // Rich dark-mode SVG export with all shapes + arrowheads + escaping
+    const store = new BoardStore("test-svg", false);
+    store.updateMeta({ title: "Rich Board", theme: "dark" });
+    const now = Date.now();
+    const base = {
+      rotation: 0, zIndex: 1, layer: "committed" as const, style: "crisp" as const, seed: 1,
+      strokeColor: "#6AD5DA", fillColor: "#20221F", strokeWidth: 2, strokeDash: "solid" as const,
+      opacity: 1, locked: false, tags: [], author: { kind: "ai" as const, peerId: "ai", displayName: "AI" },
+      fontSize: 14, textAlign: "left" as const, startArrow: "none" as const, endArrow: "arrow" as const,
+      createdAt: now, updatedAt: now
+    };
+    store.upsertElement({ ...base, id: "d1", type: "diamond", x: 10, y: 10, w: 120, h: 80, text: "Check?\nLine 2" }, "coframe:ai", "owner");
+    store.upsertElement({ ...base, id: "t1", type: "table", x: 200, y: 10, w: 300, h: 120, text: "| Col1 | Col2 |\n| --- | --- |\n| Val1 | Val2 |" }, "coframe:ai", "owner");
+    store.upsertElement({ ...base, id: "e1", type: "arrow", x: 130, y: 50, w: 70, h: 4, text: "ok", points: [{ x: 130, y: 50 }, { x: 200, y: 50 }] }, "coframe:ai", "owner");
+    const svg = exportElementsAsSvg(store.getElements(), "dark");
+    expect(svg).toContain("<polygon");
+    expect(svg).toContain("Line 2");
+    expect(svg).toContain("marker-end=");
+    expect(svg).toContain("Val1");
+    expect(svg).toContain("#161715");
+
+    const html = exportBoardPrintHtml(store);
+    expect(html).toContain("Print / Save PDF");
+    expect(html).toContain("Rich Board");
+
+    // Portable bundle with optional sources
+    const bundle = exportPortableBundle(store, [
+      { id: "src1", kind: "note", name: "Syllabus", mimeType: "text/plain", sizeBytes: 12, charCount: 12, excerpt: "Hello", text: "Hello world!", addedAt: now }
+    ]);
+    const store2 = new BoardStore("test-wb-src", false);
+    const imp = importPortableBundle(store2, JSON.stringify(bundle));
+    expect(imp.sources?.length).toBe(1);
+    expect(imp.sources?.[0]?.name).toBe("Syllabus");
+
+    // Excalidraw import
+    const exc = parseExcalidrawToElements({
+      type: "excalidraw",
+      elements: [
+        { id: "r1", type: "rectangle", x: 0, y: 0, width: 120, height: 60 },
+        { id: "txt1", type: "text", x: 10, y: 10, width: 100, height: 20, text: "API", containerId: "r1" },
+        { id: "d1", type: "diamond", x: 200, y: 0, width: 100, height: 80 },
+        { id: "a1", type: "arrow", x: 120, y: 30, width: 80, height: 0, points: [[0, 0], [80, 0]], startBinding: { elementId: "r1" }, endBinding: { elementId: "d1" }, endArrowhead: "arrow" }
+      ]
+    });
+    expect(exc.length).toBe(3); // container-bound text merged into rect!
+    expect(exc.find((e) => e.type === "rect")?.text).toBe("API");
+    expect(exc.find((e) => e.type === "arrow")?.from?.elementId).toBe(exc.find((e) => e.type === "rect")?.id);
+
+    store.destroy();
+    store2.destroy();
   });
 });

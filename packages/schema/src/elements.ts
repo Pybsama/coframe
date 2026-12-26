@@ -105,13 +105,35 @@ export type BoardTheme = z.infer<typeof BoardThemeSchema>;
 export const GridStyleSchema = z.enum(["dots", "grid", "ruled", "none"]);
 export type GridStyle = z.infer<typeof GridStyleSchema>;
 
+export const BoardTemplateIdSchema = z.enum([
+  "blank",
+  "raft",
+  "system-design",
+  "workshop",
+  "roadmap",
+  "water-cycle",
+  "photosynthesis",
+  "fractions-pizza"
+]);
+export type BoardTemplateId = z.infer<typeof BoardTemplateIdSchema>;
+
+export const ElementCommentSchema = z.object({
+  id: z.string().min(1),
+  text: z.string().min(1),
+  authorName: z.string().min(1),
+  authorKind: AuthorKindSchema.default("human"),
+  resolved: z.boolean().default(false),
+  createdAt: z.number()
+});
+export type ElementComment = z.infer<typeof ElementCommentSchema>;
+
 export const BoardMetaSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).default("Untitled Board"),
   theme: BoardThemeSchema.default("vellum"),
   gridStyle: GridStyleSchema.default("grid"),
   defaultStyle: RenderStyleSchema.default("sketchy"),
-  modeId: z.enum(["tutor", "architect", "facilitator", "co-thinker"]).default("tutor"),
+  modeId: z.enum(["tutor", "architect", "facilitator", "co-thinker", "explorer"]).default("tutor"),
   createdAt: z.number(),
   updatedAt: z.number()
 });

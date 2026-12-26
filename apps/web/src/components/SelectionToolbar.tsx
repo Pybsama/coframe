@@ -1,4 +1,23 @@
-import { ArrowDown, ArrowUp, Copy, Lock, Sparkles, Trash2, Unlock } from "lucide-react";
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Download,
+  Group,
+  Lock,
+  MessageSquare,
+  Sparkles,
+  Trash2,
+  Ungroup,
+  Unlock
+} from "lucide-react";
 import type { BoardElement } from "@coframe/schema";
 
 const STROKE_SWATCHES = ["#1B1C1A", "#6E2517", "#00696D", "#BA1A1A", "#1F6E43", "#8A5300"];
@@ -12,6 +31,12 @@ interface SelectionToolbarProps {
   onBringForward: () => void;
   onSendBackward: () => void;
   onAskAi: () => void;
+  onAlign?: (mode: "left" | "center-h" | "right" | "top" | "center-v" | "bottom") => void;
+  onDistribute?: (axis: "horizontal" | "vertical") => void;
+  onGroup?: () => void;
+  onUngroup?: () => void;
+  onExportSelection?: () => void;
+  onOpenComments?: () => void;
 }
 
 export function SelectionToolbar({
@@ -21,11 +46,18 @@ export function SelectionToolbar({
   onDelete,
   onBringForward,
   onSendBackward,
-  onAskAi
+  onAskAi,
+  onAlign,
+  onDistribute,
+  onGroup,
+  onUngroup,
+  onExportSelection,
+  onOpenComments
 }: SelectionToolbarProps) {
   if (selected.length === 0) return null;
   const first = selected[0]!;
   const allLocked = selected.every((e) => e.locked);
+  const hasGrouped = selected.some((e) => typeof e.meta?.groupId === "string");
 
   return (
     <div className="selection-bar floating-surface" role="toolbar" aria-label="Selected element styles">
@@ -66,6 +98,47 @@ export function SelectionToolbar({
       >
         {first.strokeDash === "dashed" ? "Dashed" : "Solid"}
       </button>
+      {selected.length >= 2 && onAlign && (
+        <>
+          <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
+          <button type="button" className="tool-btn" title="Align left" aria-label="Align left" onClick={() => onAlign("left")}>
+            <AlignStartVertical size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="tool-btn" title="Align center horizontally" aria-label="Align center horizontally" onClick={() => onAlign("center-h")}>
+            <AlignCenterVertical size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="tool-btn" title="Align top" aria-label="Align top" onClick={() => onAlign("top")}>
+            <AlignStartHorizontal size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="tool-btn" title="Align middle vertically" aria-label="Align middle vertically" onClick={() => onAlign("center-v")}>
+            <AlignCenterHorizontal size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="tool-btn" title="Align bottom" aria-label="Align bottom" onClick={() => onAlign("bottom")}>
+            <AlignEndHorizontal size={14} aria-hidden="true" />
+          </button>
+        </>
+      )}
+      {selected.length >= 3 && onDistribute && (
+        <>
+          <button type="button" className="tool-btn" title="Distribute horizontally" aria-label="Distribute horizontally" onClick={() => onDistribute("horizontal")}>
+            <AlignHorizontalSpaceAround size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="tool-btn" title="Distribute vertically" aria-label="Distribute vertically" onClick={() => onDistribute("vertical")}>
+            <AlignVerticalSpaceAround size={14} aria-hidden="true" />
+          </button>
+        </>
+      )}
+      {selected.length >= 2 && onGroup && (
+        <button type="button" className="tool-btn" title="Group (Ctrl+G)" aria-label="Group selection" onClick={onGroup}>
+          <Group size={14} aria-hidden="true" />
+        </button>
+      )}
+      {hasGrouped && onUngroup && (
+        <button type="button" className="tool-btn" title="Ungroup (Ctrl+Shift+G)" aria-label="Ungroup selection" onClick={onUngroup}>
+          <Ungroup size={14} aria-hidden="true" />
+        </button>
+      )}
+      <span role="separator" aria-orientation="vertical" className="toolbar-sep" />
       <button
         type="button"
         className="tool-btn"
@@ -75,6 +148,11 @@ export function SelectionToolbar({
       >
         {allLocked ? <Lock size={14} aria-hidden="true" /> : <Unlock size={14} aria-hidden="true" />}
       </button>
+      {selected.length === 1 && onOpenComments && (
+        <button type="button" className="tool-btn" title="Comments" aria-label="Comments" onClick={onOpenComments}>
+          <MessageSquare size={14} aria-hidden="true" />
+        </button>
+      )}
       <button type="button" className="tool-btn" title="Bring forward" aria-label="Bring forward" onClick={onBringForward}>
         <ArrowUp size={14} aria-hidden="true" />
       </button>
@@ -84,6 +162,11 @@ export function SelectionToolbar({
       <button type="button" className="tool-btn" title="Duplicate (Ctrl+D)" aria-label="Duplicate" onClick={onDuplicate}>
         <Copy size={14} aria-hidden="true" />
       </button>
+      {onExportSelection && (
+        <button type="button" className="tool-btn" title="Export selection PNG" aria-label="Export selection PNG" onClick={onExportSelection}>
+          <Download size={14} aria-hidden="true" />
+        </button>
+      )}
       <button type="button" className="tool-btn" title="Ask AI about selection" onClick={onAskAi} style={{ color: "var(--secondary)" }}>
         <Sparkles size={14} aria-hidden="true" />
         Ask AI

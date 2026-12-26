@@ -25,9 +25,47 @@ export const NodeKindSchema = z.enum([
   "text",
   "code_block",
   "math",
+  "table",
   "frame",
   "subboard_portal"
 ]);
+
+export const DiagramLayoutSchema = z.enum([
+  "flowchart",
+  "architecture",
+  "pipeline",
+  "hierarchy",
+  "sequence",
+  "mindmap",
+  "timeline",
+  "comparison",
+  "cycle",
+  "kanban"
+]);
+export type DiagramLayout = z.infer<typeof DiagramLayoutSchema>;
+
+export const DiagramNodeInputSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  subtext: z.string().optional(),
+  kind: NodeKindSchema.optional(),
+  group: z.string().optional(),
+  color: z.string().optional()
+});
+
+export const DiagramEdgeInputSchema = z.object({
+  from: z.string().min(1),
+  to: z.string().min(1),
+  label: z.string().optional(),
+  dashed: z.boolean().optional(),
+  color: z.string().optional()
+});
+
+export const DiagramGroupInputSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  color: z.string().optional()
+});
 
 export const BoardActionSchema = z.discriminatedUnion("type", [
   // Attention lane (immediate, parallel with speech)
@@ -61,6 +99,20 @@ export const BoardActionSchema = z.discriminatedUnion("type", [
     points: z.array(PointSchema).min(2),
     color: z.string().default("#0f6b6e"),
     durationMs: z.number().default(1600)
+  }),
+  z.object({
+    type: z.literal("attention.spotlight"),
+    targetIds: z.array(z.string()).min(1),
+    label: z.string().optional(),
+    color: z.string().default("#00696D"),
+    durationMs: z.number().default(3400)
+  }),
+  z.object({
+    type: z.literal("attention.walk_edge"),
+    edgeId: z.string(),
+    label: z.string().optional(),
+    color: z.string().default("#00696D"),
+    durationMs: z.number().default(1800)
   }),
   z.object({
     type: z.literal("camera.pan_to"),
@@ -112,6 +164,7 @@ export const BoardActionSchema = z.discriminatedUnion("type", [
     label: z.string().optional(),
     strokeDash: z.enum(["solid", "dashed", "dotted"]).default("solid"),
     strokeColor: z.string().optional(),
+    style: RenderStyleSchema.optional(),
     startArrow: ArrowheadSchema.default("none"),
     endArrow: ArrowheadSchema.default("arrow"),
     layer: ElementLayerSchema.default("committed"),
@@ -188,6 +241,36 @@ export const BoardActionSchema = z.discriminatedUnion("type", [
     type: z.literal("caption.beat"),
     text: z.string(),
     source: z.enum(["model", "external_agent"]).default("model")
+  }),
+  z.object({
+    type: z.literal("board.tidy"),
+    direction: z.enum(["LR", "TB"]).optional()
+  }),
+  z.object({
+    type: z.literal("diagram.create"),
+    title: z.string().optional(),
+    layout: DiagramLayoutSchema.default("flowchart"),
+    direction: z.enum(["LR", "TB"]).optional(),
+    nodes: z.array(DiagramNodeInputSchema).min(1),
+    edges: z.array(DiagramEdgeInputSchema).default([]),
+    groups: z.array(DiagramGroupInputSchema).default([]),
+    placement: PlacementSpecSchema.optional(),
+    layer: ElementLayerSchema.default("committed"),
+    proposalGroupId: z.string().optional(),
+    style: RenderStyleSchema.optional(),
+    durationMs: z.number().min(80).max(2000).default(440)
+  }),
+  z.object({
+    type: z.literal("graphic.svg"),
+    id: z.string().optional(),
+    title: z.string().default("Illustration"),
+    svg: z.string().min(10),
+    w: z.number().min(64).max(1200).optional(),
+    h: z.number().min(64).max(900).optional(),
+    placement: PlacementSpecSchema.optional(),
+    layer: ElementLayerSchema.default("committed"),
+    proposalGroupId: z.string().optional(),
+    durationMs: z.number().min(80).max(2000).default(520)
   })
 ]);
 
@@ -199,6 +282,8 @@ export function getActionLane(action: BoardAction): ActionLane {
     case "attention.point":
     case "attention.circle_highlight":
     case "attention.laser_sweep":
+    case "attention.spotlight":
+    case "attention.walk_edge":
     case "camera.pan_to":
       return "attention";
     case "proposal.begin":

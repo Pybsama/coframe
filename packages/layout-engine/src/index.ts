@@ -55,6 +55,37 @@ export function estimateNodeSize(
   if (kind === "diamond") {
     return { w: explicitW ?? 180, h: explicitH ?? 120 };
   }
+  if (kind === "table") {
+    const rows = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(l));
+    const colCount = Math.max(
+      2,
+      ...rows.map((r) => r.replace(/^\||\|$/g, "").split("|").length)
+    );
+    const maxCellLen = Math.max(
+      8,
+      ...rows.flatMap((r) =>
+        r
+          .replace(/^\||\|$/g, "")
+          .split("|")
+          .map((c) => c.trim().length)
+      )
+    );
+    return {
+      w: explicitW ?? Math.min(820, Math.max(320, colCount * Math.min(200, Math.max(105, maxCellLen * 7.8 + 24)))),
+      h: explicitH ?? Math.min(540, Math.max(116, Math.max(2, rows.length) * 40 + 18))
+    };
+  }
+  if (kind === "math") {
+    const cleanLen = text.replace(/\\[a-zA-Z]+/g, "x").replace(/[{}]/g, "").length;
+    const lines = text.split("\n").length;
+    return {
+      w: explicitW ?? Math.min(640, Math.max(220, cleanLen * 11 + 56)),
+      h: explicitH ?? Math.min(260, Math.max(76, lines * 38 + 34))
+    };
+  }
   if (kind === "code_block") {
     const codeLines = text.split("\n");
     const maxLen = Math.max(24, ...codeLines.map((l) => l.length));
@@ -195,17 +226,87 @@ export function computeFrameBounds(elements: BoardElement[], padding = 36, title
 
 export type PortSide = "top" | "right" | "bottom" | "left";
 
-export function getPortPoint(el: Rect, side: PortSide): Point {
+export function getPortPoint(el: Rect, side: PortSide, fraction = 0.5): Point {
+  const f = Math.min(0.84, Math.max(0.16, fraction));
   switch (side) {
     case "top":
-      return { x: el.x + el.w / 2, y: el.y };
+      return { x: el.x + el.w * f, y: el.y };
     case "right":
-      return { x: el.x + el.w, y: el.y + el.h / 2 };
+      return { x: el.x + el.w, y: el.y + el.h * f };
     case "bottom":
-      return { x: el.x + el.w / 2, y: el.y + el.h };
+      return { x: el.x + el.w * f, y: el.y + el.h };
     case "left":
-      return { x: el.x, y: el.y + el.h / 2 };
+      return { x: el.x, y: el.y + el.h * f };
   }
+}
+
+/**
+ * Computes evenly spaced port anchor fractions for edges sharing the same node side
+ * so fan-in / fan-out connectors look clean and never pile onto a single pixel.
+ */
+export function spreadEdgePorts<T extends { fromId: string; toId: string }>(
+  edges: T[],
+  rectById: Map<string, Rect>,
+  forcedFrom?: "auto" | PortSide,
+  forcedTo?: "auto" | PortSide
+): Array<{ start: Point; end: Point; fromSide: PortSide; toSide: PortSide }> {
+  const meta = edges.map((e) => {
+    const a = rectById.get(e.fromId);
+    const b = rectById.get(e.toId);
+    if (!a || !b) {
+      return { fromSide: "right" as PortSide, toSide: "left" as PortSide, a, b };
+    }
+    const p = pickBestPorts(a, b, forcedFrom ?? "auto", forcedTo ?? "auto");
+    return { fromSide: p.fromSide, toSide: p.toSide, a, b };
+  });
+
+  // Group attached edge endpoints by (nodeId, side)
+  const buckets = new Map<string, Array<{ idx: number; end: "from" | "to"; sortKey: number }>>();
+  meta.forEach((m, idx) => {
+    if (!m.a || !m.b) return;
+    const e = edges[idx]!;
+    const aCenter = m.fromSide === "left" || m.fromSide === "right" ? m.b.y + m.b.h / 2 : m.b.x + m.b.w / 2;
+    const bCenter = m.toSide === "left" || m.toSide === "right" ? m.a.y + m.a.h / 2 : m.a.x + m.a.w / 2;
+    const fk = `${e.fromId}:${m.fromSide}`;
+    const tk = `${e.toId}:${m.toSide}`;
+    const fl = buckets.get(fk) ?? [];
+    fl.push({ idx, end: "from", sortKey: aCenter });
+    buckets.set(fk, fl);
+    const tl = buckets.get(tk) ?? [];
+    tl.push({ idx, end: "to", sortKey: bCenter });
+    buckets.set(tk, tl);
+  });
+
+  const fromFrac = edges.map(() => 0.5);
+  const toFrac = edges.map(() => 0.5);
+  for (const list of buckets.values()) {
+    if (list.length <= 1) continue;
+    list.sort((x, y) => x.sortKey - y.sortKey);
+    const minF = list.length === 2 ? 0.34 : 0.22;
+    const maxF = list.length === 2 ? 0.66 : 0.78;
+    list.forEach((item, pos) => {
+      const f = minF + ((maxF - minF) * pos) / (list.length - 1);
+      if (item.end === "from") fromFrac[item.idx] = f;
+      else toFrac[item.idx] = f;
+    });
+  }
+
+  return meta.map((m, idx) => {
+    if (!m.a || !m.b) {
+      return {
+        fromSide: m.fromSide,
+        toSide: m.toSide,
+        start: { x: 0, y: 0 },
+        end: { x: 0, y: 0 }
+      };
+    }
+    return {
+      fromSide: m.fromSide,
+      toSide: m.toSide,
+      start: getPortPoint(m.a, m.fromSide, fromFrac[idx]),
+      end: getPortPoint(m.b, m.toSide, toFrac[idx])
+    };
+  });
 }
 
 export function pickBestPorts(
@@ -351,3 +452,6 @@ export function computeCameraFit(
     zoom
   };
 }
+
+export * from "./tidy.js";
+export * from "./diagrams.js";

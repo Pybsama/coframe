@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGeminiWebRtcRequests,
   describeGeminiCloseCode,
+  normalizeInteractionId,
   parseBidiServerMessage,
   parseLiveInteractionEvent,
-  type BidiParseState
+  type BidiParseState,
+  type PendingStepFunctionCall
 } from "./gemini-live.js";
-import { StreamingActionTagParser } from "./modular-stream-parser.js";
+import { StreamingActionTagParser, sanitizeForTts, splitSpeakableSentences } from "./modular-stream-parser.js";
 
 describe("@coframe/providers StreamingActionTagParser", () => {
-  it("streams prose immediately while buffering split <wb-action> tags across tokens", () => {
+  it("streams prose immediately while buffering split <wb-action> tags across tokens and preserving beat order", () => {
     const parser = new StreamingActionTagParser();
     const r1 = parser.push("First let's draw <wb-");
     expect(r1.spokenText).toBe("First let's draw ");
@@ -18,9 +21,26 @@ describe("@coframe/providers StreamingActionTagParser", () => {
     expect(r2.spokenText).toBe(" right here.");
     expect(r2.actions.length).toBe(1);
     expect(r2.actions[0]).toMatchObject({ type: "node.create", text: "Leader" });
+    expect(r2.beats).toEqual([
+      { kind: "action", action: expect.objectContaining({ type: "node.create", text: "Leader" }) },
+      { kind: "text", text: " right here." }
+    ]);
 
     const end = parser.flush();
     expect(end.spokenText).toBe("");
+  });
+
+  it("splits speakable sentences without breaking on abbreviations, decimals, or versions and strips markdown", () => {
+    const res = splitSpeakableSentences("Use e.g. Redis v1.2 or 3.14 ms latency... Wait! Is Node.js ready? Next step");
+    expect(res.sentences).toEqual([
+      "Use e.g. Redis v1.2 or 3.14 ms latency... Wait!",
+      "Is Node.js ready?"
+    ]);
+    expect(res.remainder).toBe("Next step");
+
+    expect(sanitizeForTts("Look at **Cache** and `node_1` in [docs](https://example.com).")).toBe(
+      "Look at Cache and node1 in docs."
+    );
   });
 });
 
@@ -126,5 +146,93 @@ describe("@coframe/providers Gemini Live parsers", () => {
 
     expect(describeGeminiCloseCode(1007)).toContain("1007");
     expect(describeGeminiCloseCode(1008)).toContain("API key");
+  });
+
+  it("never sends OAuth Bearer headers on Gemini WebRTC SDP exchange and normalizes interaction IDs", () => {
+    expect(normalizeInteractionId("interactions/ix_abc123")).toBe("ix_abc123");
+    expect(normalizeInteractionId("ix_abc123")).toBe("ix_abc123");
+
+    const reqs = buildGeminiWebRtcRequests("interactions/ix_abc", "auth_tokens/tok_1");
+    expect(reqs.length).toBe(3);
+    expect(reqs[0]!.url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions/ix_abc:webrtc");
+    expect(reqs[0]!.headers["x-goog-api-key"]).toBe("auth_tokens/tok_1");
+    expect(reqs[1]!.headers.Authorization).toBe("Token auth_tokens/tok_1");
+    expect(reqs[2]!.url).toContain("access_token=auth_tokens%2Ftok_1");
+    for (const r of reqs) {
+      expect(r.headers.Authorization ?? "").not.toMatch(/^Bearer\s/i);
+    }
+  });
+
+  it("finalizes and clears step.delta buffers on step.stop and idle status updates", () => {
+    const bufs = new Map<string, string>();
+    const d1 = parseLiveInteractionEvent(
+      { event_type: "step.delta", step_id: "st_1", delta: { type: "text", text: "Hello " } },
+      bufs,
+      10
+    );
+    expect(d1.events[0]).toMatchObject({ type: "transcript", entry: { text: "Hello ", isFinal: false } });
+    const d2 = parseLiveInteractionEvent(
+      { event_type: "step.delta", step_id: "st_1", delta: { type: "text", text: "world!" } },
+      bufs,
+      11
+    );
+    expect(d2.events[0]).toMatchObject({ type: "transcript", entry: { text: "Hello world!", isFinal: false } });
+    const stop = parseLiveInteractionEvent({ event_type: "step.stop", step_id: "st_1" }, bufs, 12);
+    expect(stop.events[0]).toMatchObject({ type: "transcript", entry: { text: "Hello world!", isFinal: true } });
+    expect(bufs.size).toBe(0);
+  });
+
+  it("parses stepped Live Interactions function_call arguments_delta and stringified args", () => {
+    const bufs = new Map<string, string>();
+    const pending = new Map<string, PendingStepFunctionCall>();
+    parseLiveInteractionEvent(
+      {
+        event_type: "step.start",
+        step_id: "fc_step_1",
+        step: { type: "function_call", id: "call_42", name: "diagram_create" }
+      },
+      bufs,
+      1,
+      pending
+    );
+    parseLiveInteractionEvent(
+      {
+        event_type: "step.delta",
+        step_id: "fc_step_1",
+        delta: { type: "arguments_delta", arguments: '{"layout":"architecture",' }
+      },
+      bufs,
+      2,
+      pending
+    );
+    parseLiveInteractionEvent(
+      {
+        event_type: "step.delta",
+        step_id: "fc_step_1",
+        delta: { type: "arguments_delta", arguments: '"nodes":[{"id":"a","label":"Client"}]}' }
+      },
+      bufs,
+      3,
+      pending
+    );
+    const done = parseLiveInteractionEvent({ event_type: "step.stop", step_id: "fc_step_1" }, bufs, 4, pending);
+    expect(done.events).toEqual([
+      {
+        type: "function_call",
+        callId: "call_42",
+        name: "diagram_create",
+        args: { layout: "architecture", nodes: [{ id: "a", label: "Client" }] }
+      }
+    ]);
+
+    const directStr = parseLiveInteractionEvent(
+      { event_type: "function_call", id: "call_99", name: "node_create", args: '{"text":"Hello"}' },
+      bufs,
+      5,
+      pending
+    );
+    expect(directStr.events).toEqual([
+      { type: "function_call", callId: "call_99", name: "node_create", args: { text: "Hello" } }
+    ]);
   });
 });

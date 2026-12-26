@@ -1,5 +1,5 @@
-import type { BoardElement, BoardTheme, DeicticContext, ElementType, GridStyle, Point, RenderStyle } from "@coframe/schema";
-import { computeCameraFit, elementToRect, routeSmartConnector } from "@coframe/layout-engine";
+import type { BoardElement, BoardTheme, DeicticContext, ElementComment, ElementType, GridStyle, Point, RenderStyle } from "@coframe/schema";
+import { computeCameraFit, computeTidyLayout, elementToRect, routeSmartConnector } from "@coframe/layout-engine";
 import { AnimationController, easeOutCubic } from "./animator.js";
 import { drawBackgroundGrid, drawElement, drawLiveOverlay, setImageLoadCallback, type CameraState, type SnapGuide } from "./renderer.js";
 import { SpatialIndex } from "./spatial-index.js";
@@ -37,6 +37,8 @@ export interface EngineCallbacks {
   onContextMenu?: (payload: { hitId: string | null; screenX: number; screenY: number; worldX: number; worldY: number }) => void;
   onLocalCursorMove?: (worldX: number, worldY: number) => void;
   onCreatePortalBoard?: (title: string) => string;
+  onPenTelemetry?: (speedPxPerSec: number, penDown: boolean) => void;
+  onOverlayTick?: (now: number) => void;
 }
 
 export class CanvasEngine {
@@ -54,6 +56,8 @@ export class CanvasEngine {
 
   private camera: CameraState = { x: -40, y: -40, zoom: 1 };
   private cameraTween: { from: CameraState; to: CameraState; startedAt: number; durationMs: number } | null = null;
+  private pendingFrameRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+  private clusterPanTimer: ReturnType<typeof setTimeout> | null = null;
   private snapGuides: SnapGuide[] = [];
   private activePointers = new Map<number, Point>();
   private lastPinchDist: number | null = null;
@@ -84,6 +88,8 @@ export class CanvasEngine {
 
   private staticDirty = true;
   private bgDirty = true;
+  private liveDirty = true;
+  private hadLiveContent = false;
   private callbacks: EngineCallbacks;
   private unsubscribeStore: (() => void) | null = null;
 
@@ -98,6 +104,7 @@ export class CanvasEngine {
       this.rebuildSpatial();
       this.staticDirty = true;
       this.bgDirty = true;
+      this.liveDirty = true;
     });
   }
 
@@ -141,6 +148,7 @@ export class CanvasEngine {
     this.resizeObserver?.disconnect();
     this.unsubscribeStore?.();
     if (this.settleTimer) clearTimeout(this.settleTimer);
+    if (this.clusterPanTimer) clearTimeout(this.clusterPanTimer);
     if (this.liveCanvas) {
       this.liveCanvas.removeEventListener("pointerdown", this.onPointerDown);
       this.liveCanvas.removeEventListener("pointermove", this.onPointerMove);
@@ -183,6 +191,7 @@ export class CanvasEngine {
     }
     this.bgDirty = true;
     this.staticDirty = true;
+    this.liveDirty = true;
   }
 
   private rebuildSpatial(): void {
@@ -228,6 +237,7 @@ export class CanvasEngine {
     this.camera.y = before.y - anchor.y / clamped;
     this.bgDirty = true;
     this.staticDirty = true;
+    this.liveDirty = true;
     this.callbacks.onZoomChange?.(clamped);
     this.callbacks.onCameraChange?.({ ...this.camera });
     this.scheduleSettle();
@@ -243,6 +253,7 @@ export class CanvasEngine {
     }
     this.bgDirty = true;
     this.staticDirty = true;
+    this.liveDirty = true;
     this.callbacks.onCameraChange?.({ ...this.camera });
   }
 
@@ -258,9 +269,13 @@ export class CanvasEngine {
       startedAt: performance.now(),
       durationMs: Math.max(120, durationMs)
     };
+    this.liveDirty = true;
   }
 
-  /** Smoothly glides the camera only when an AI-drawn rect falls outside the comfortable inner viewport. */
+  /**
+   * Smoothly frames AI-drawn rects by coalescing rapid bursts into one calm cluster pan
+   * instead of ping-ponging the camera after every individual box.
+   */
   smoothEnsureVisible(rect: { x: number; y: number; w: number; h: number }, margin = 120): void {
     const vb = this.getViewportWorldRect();
     const pad = margin / this.camera.zoom;
@@ -270,9 +285,37 @@ export class CanvasEngine {
       rect.x + rect.w <= vb.x + vb.w - pad &&
       rect.y + rect.h <= vb.y + vb.h - pad;
     if (inside) return;
-    const nextX = rect.x + rect.w / 2 - vb.w / 2;
-    const nextY = rect.y + rect.h / 2 - vb.h / 2;
-    this.smoothPanTo(nextX, nextY, this.camera.zoom, 400);
+
+    this.pendingFrameRects.push(rect);
+    if (this.clusterPanTimer) clearTimeout(this.clusterPanTimer);
+    this.clusterPanTimer = setTimeout(() => {
+      const rects = this.pendingFrameRects;
+      this.pendingFrameRects = [];
+      this.clusterPanTimer = null;
+      if (rects.length === 0) return;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const r of rects) {
+        minX = Math.min(minX, r.x);
+        minY = Math.min(minY, r.y);
+        maxX = Math.max(maxX, r.x + r.w);
+        maxY = Math.max(maxY, r.y + r.h);
+      }
+      const curVb = this.getViewportWorldRect();
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const neededW = maxX - minX + margin * 2.2;
+      const neededH = maxY - minY + margin * 2.2;
+      const fitZoom =
+        neededW > curVb.w || neededH > curVb.h
+          ? Math.max(0.35, Math.min(this.camera.zoom, Math.min(this.viewportCss.w / neededW, this.viewportCss.h / neededH)))
+          : this.camera.zoom;
+      const targetW = this.viewportCss.w / fitZoom;
+      const targetH = this.viewportCss.h / fitZoom;
+      this.smoothPanTo(cx - targetW / 2, cy - targetH / 2, fitZoom, 460);
+    }, 160);
   }
 
   /** Plays a live pen-drawing animation for an element already synced via CRDT (zero duplicate writes). */
@@ -283,6 +326,7 @@ export class CanvasEngine {
         return;
       }
       this.animator.addStroke(el, turnEpoch, durationMs, () => resolve(), actorPeerId);
+      this.liveDirty = true;
     });
   }
 
@@ -297,6 +341,202 @@ export class CanvasEngine {
     const fit = computeCameraFit(target.map(elementToRect), this.viewportCss, padding, 1.15);
     if (animate) this.smoothPanTo(fit.x, fit.y, fit.zoom, 420);
     else this.panTo(fit.x, fit.y, fit.zoom);
+  }
+
+  /**
+   * Auto-arranges unlocked nodes into a clean layered flow layout (`LR` or `TB`),
+   * re-routes all connected arrows with evenly spread ports, and smoothly frames the board (Undo-able).
+   */
+  tidyBoard(direction: "LR" | "TB" = "LR"): number {
+    const result = computeTidyLayout(this.store.getElements(), { direction });
+    const changed = this.store.applyLayoutBatch(result.movedNodes, result.reroutedEdges, HUMAN_ORIGIN);
+    if (changed > 0) this.fitElements(undefined, 96, true);
+    return changed;
+  }
+
+  panToWorldCenter(wx: number, wy: number, zoom?: number, animate = false): void {
+    const nextZoom = zoom ?? this.camera.zoom;
+    const tx = wx - this.viewportCss.w / (2 * nextZoom);
+    const ty = wy - this.viewportCss.h / (2 * nextZoom);
+    if (animate) this.smoothPanTo(tx, ty, nextZoom, 280);
+    else this.panTo(tx, ty, nextZoom);
+  }
+
+  private rerouteAttachedEdges(movedIds: Set<string>): Array<{
+    id: string;
+    points: Point[];
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }> {
+    const all = this.store.getElements();
+    const byId = new Map(all.map((e) => [e.id, e]));
+    const out: Array<{ id: string; points: Point[]; x: number; y: number; w: number; h: number }> = [];
+    for (const el of all) {
+      if ((el.type !== "arrow" && el.type !== "line") || !el.from || !el.to) continue;
+      if (!movedIds.has(el.from.elementId) && !movedIds.has(el.to.elementId)) continue;
+      const fromEl = byId.get(el.from.elementId);
+      const toEl = byId.get(el.to.elementId);
+      if (!fromEl || !toEl) continue;
+      const pts = routeSmartConnector(elementToRect(fromEl), elementToRect(toEl));
+      const minX = Math.min(...pts.map((p) => p.x));
+      const minY = Math.min(...pts.map((p) => p.y));
+      const maxX = Math.max(...pts.map((p) => p.x));
+      const maxY = Math.max(...pts.map((p) => p.y));
+      out.push({
+        id: el.id,
+        points: pts,
+        x: minX,
+        y: minY,
+        w: Math.max(8, maxX - minX),
+        h: Math.max(8, maxY - minY)
+      });
+    }
+    return out;
+  }
+
+  /** Aligns selected unlocked elements along an edge or center axis (Undo-able). */
+  alignSelected(mode: "left" | "center-h" | "right" | "top" | "center-v" | "bottom"): number {
+    const targets = Array.from(this.selectedIds)
+      .map((id) => this.store.getElement(id))
+      .filter((el): el is BoardElement => Boolean(el && !el.locked && el.type !== "arrow" && el.type !== "line"));
+    if (targets.length < 2) return 0;
+    const minX = Math.min(...targets.map((e) => e.x));
+    const maxX = Math.max(...targets.map((e) => e.x + e.w));
+    const midX = (minX + maxX) / 2;
+    const minY = Math.min(...targets.map((e) => e.y));
+    const maxY = Math.max(...targets.map((e) => e.y + e.h));
+    const midY = (minY + maxY) / 2;
+
+    const movedNodes = targets.map((el) => {
+      let x = el.x;
+      let y = el.y;
+      if (mode === "left") x = minX;
+      else if (mode === "center-h") x = midX - el.w / 2;
+      else if (mode === "right") x = maxX - el.w;
+      else if (mode === "top") y = minY;
+      else if (mode === "center-v") y = midY - el.h / 2;
+      else if (mode === "bottom") y = maxY - el.h;
+      return { id: el.id, x: Math.round(x), y: Math.round(y) };
+    });
+    const movedIds = new Set(movedNodes.map((m) => m.id));
+    this.store.applyLayoutBatch(movedNodes, [], HUMAN_ORIGIN);
+    const edges = this.rerouteAttachedEdges(movedIds);
+    if (edges.length > 0) this.store.applyLayoutBatch([], edges, HUMAN_ORIGIN);
+    return movedNodes.length;
+  }
+
+  /** Evenly distributes 3+ selected unlocked elements along X or Y (Undo-able). */
+  distributeSelected(axis: "horizontal" | "vertical"): number {
+    const targets = Array.from(this.selectedIds)
+      .map((id) => this.store.getElement(id))
+      .filter((el): el is BoardElement => Boolean(el && !el.locked && el.type !== "arrow" && el.type !== "line"));
+    if (targets.length < 3) return 0;
+    const sorted = [...targets].sort((a, b) => (axis === "horizontal" ? a.x - b.x : a.y - b.y));
+    const first = sorted[0]!;
+    const last = sorted[sorted.length - 1]!;
+    const span = axis === "horizontal" ? last.x + last.w - first.x : last.y + last.h - first.y;
+    const totalSize = sorted.reduce((s, el) => s + (axis === "horizontal" ? el.w : el.h), 0);
+    const gap = (span - totalSize) / (sorted.length - 1);
+
+    let cursor = axis === "horizontal" ? first.x : first.y;
+    const movedNodes = sorted.map((el) => {
+      const pos = axis === "horizontal" ? { id: el.id, x: Math.round(cursor), y: el.y } : { id: el.id, x: el.x, y: Math.round(cursor) };
+      cursor += (axis === "horizontal" ? el.w : el.h) + gap;
+      return pos;
+    });
+    const movedIds = new Set(movedNodes.map((m) => m.id));
+    this.store.applyLayoutBatch(movedNodes, [], HUMAN_ORIGIN);
+    const edges = this.rerouteAttachedEdges(movedIds);
+    if (edges.length > 0) this.store.applyLayoutBatch([], edges, HUMAN_ORIGIN);
+    return movedNodes.length;
+  }
+
+  groupSelected(): string | null {
+    const ids = Array.from(this.selectedIds);
+    if (ids.length < 2) return null;
+    const groupId = `grp_${Math.random().toString(36).slice(2, 8)}`;
+    this.store.doc.transact(() => {
+      for (const id of ids) {
+        const el = this.store.getElement(id);
+        if (!el) continue;
+        this.store.elementsMap.set(id, { ...el, meta: { ...(el.meta ?? {}), groupId }, updatedAt: Date.now() });
+      }
+    }, HUMAN_ORIGIN);
+    return groupId;
+  }
+
+  ungroupSelected(): number {
+    let count = 0;
+    this.store.doc.transact(() => {
+      for (const id of this.selectedIds) {
+        const el = this.store.getElement(id);
+        if (!el || !el.meta?.groupId) continue;
+        const nextMeta = { ...(el.meta ?? {}) };
+        delete nextMeta.groupId;
+        this.store.elementsMap.set(id, { ...el, meta: nextMeta, updatedAt: Date.now() });
+        count++;
+      }
+    }, HUMAN_ORIGIN);
+    return count;
+  }
+
+  importElements(els: BoardElement[]): number {
+    if (els.length === 0) return 0;
+    this.store.doc.transact(() => {
+      for (const el of els) {
+        this.store.elementsMap.set(el.id, el);
+      }
+      this.store.metaMap.set("updatedAt", Date.now());
+    }, HUMAN_ORIGIN);
+    this.fitElements(els.map((e) => e.id), 96, true);
+    return els.length;
+  }
+
+  addCommentToElement(
+    elementId: string,
+    text: string,
+    authorName = "You",
+    authorKind: "human" | "ai" | "external_agent" = "human"
+  ): ElementComment | null {
+    const clean = text.trim();
+    const el = this.store.getElement(elementId);
+    if (!el || !clean) return null;
+    const comment: ElementComment = {
+      id: `cmt_${Math.random().toString(36).slice(2, 8)}`,
+      text: clean,
+      authorName,
+      authorKind,
+      resolved: false,
+      createdAt: Date.now()
+    };
+    const prev = Array.isArray(el.meta?.comments) ? (el.meta!.comments as ElementComment[]) : [];
+    this.store.updateElement(elementId, { meta: { ...(el.meta ?? {}), comments: [...prev, comment] } }, HUMAN_ORIGIN);
+    return comment;
+  }
+
+  toggleResolveComment(elementId: string, commentId: string): void {
+    const el = this.store.getElement(elementId);
+    if (!el || !Array.isArray(el.meta?.comments)) return;
+    const updated = (el.meta!.comments as ElementComment[]).map((c) =>
+      c.id === commentId ? { ...c, resolved: !c.resolved } : c
+    );
+    this.store.updateElement(elementId, { meta: { ...(el.meta ?? {}), comments: updated } }, HUMAN_ORIGIN);
+  }
+
+  /** Highlights an element (or set of elements) with a sleek focus veil, pulsing ring, and smooth pan. */
+  spotlightElements(ids: string[], color = "#00696D", label?: string, durationMs = 2800): void {
+    const targets = ids
+      .map((id) => this.store.getElement(id))
+      .filter((e): e is BoardElement => Boolean(e));
+    if (targets.length === 0) return;
+    this.fitElements(ids, 140, true);
+    this.animator.setSpotlight(ids, color, durationMs, label);
+    for (const el of targets) {
+      this.animator.addEmphasis("circle", elementToRect(el), color, Math.min(2200, durationMs));
+    }
+    this.liveDirty = true;
   }
 
   worldToScreen(wx: number, wy: number): Point {
@@ -315,7 +555,8 @@ export class CanvasEngine {
   }
 
   getDeicticContext(): DeicticContext {
-    const fresh = Date.now() - this.deicticTimestamp < 4000;
+    // Keep circled/sketched focus alive for 15s so multi-second spoken questions never lose reference!
+    const fresh = Date.now() - this.deicticTimestamp < 15_000;
     const vb = this.getViewportWorldRect();
     return {
       pointerHoverId: this.pointerHoverId,
@@ -336,6 +577,11 @@ export class CanvasEngine {
   forceRedraw(): void {
     this.bgDirty = true;
     this.staticDirty = true;
+    this.liveDirty = true;
+  }
+
+  markLiveDirty(): void {
+    this.liveDirty = true;
   }
 
   getSelectedIds(): string[] {
@@ -344,6 +590,7 @@ export class CanvasEngine {
 
   selectIds(ids: string[]): void {
     this.selectedIds = new Set(ids);
+    this.liveDirty = true;
     this.callbacks.onSelectionChange?.(ids);
   }
 
@@ -436,6 +683,7 @@ export class CanvasEngine {
 
   private scheduleSettle(): void {
     if (this.settleTimer) clearTimeout(this.settleTimer);
+    if (this.clusterPanTimer) clearTimeout(this.clusterPanTimer);
     this.settleTimer = setTimeout(() => this.callbacks.onViewportSettle?.(), 650);
   }
 
@@ -509,8 +757,13 @@ export class CanvasEngine {
     this.dragStartCamera = { ...this.camera };
     this.pointerWorld = world;
 
-    // Notify pen-interrupt if human draws over an active AI stroke region
-    if (this.animator.strokes.length > 0 && this.activeTool !== "hand") {
+    // Only interrupt an active AI stroke when the human actually starts drawing/erasing (not plain select/laser clicks!)
+    if (
+      this.animator.strokes.length > 0 &&
+      this.activeTool !== "hand" &&
+      this.activeTool !== "select" &&
+      this.activeTool !== "laser"
+    ) {
       this.callbacks.onPenInterrupt?.(world);
     }
 
@@ -543,6 +796,13 @@ export class CanvasEngine {
           this.selectedIds.clear();
         }
         this.selectedIds.add(hit.id);
+        // Auto-expand selection to siblings sharing the same groupId
+        const gid = typeof hit.meta?.groupId === "string" ? hit.meta.groupId : null;
+        if (gid) {
+          for (const other of this.store.getElements()) {
+            if (other.meta?.groupId === gid) this.selectedIds.add(other.id);
+          }
+        }
         this.callbacks.onSelectionChange?.(Array.from(this.selectedIds));
         this.moveOriginMap.clear();
         for (const id of this.selectedIds) {
@@ -701,6 +961,7 @@ export class CanvasEngine {
       this.camera.y = this.dragStartCamera.y - (sy - this.dragStartScreen.y) / this.camera.zoom;
       this.bgDirty = true;
       this.staticDirty = true;
+      this.liveDirty = true;
       this.callbacks.onCameraChange?.({ ...this.camera });
       return;
     }
@@ -889,6 +1150,7 @@ export class CanvasEngine {
     }
 
     this.draggingMode = "none";
+    this.liveDirty = true;
   };
 
   private recomputeConnectedArrows(movedIds: Set<string>): void {
@@ -948,23 +1210,64 @@ export class CanvasEngine {
 
   private onPaste = (e: ClipboardEvent): void => {
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
     const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of items) {
-      if (item.type.startsWith("image/")) {
-        const blob = item.getAsFile();
-        if (!blob) continue;
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === "string") this.insertImageDataUrl(reader.result);
-        };
-        reader.readAsDataURL(blob);
-        e.preventDefault();
-        return;
+    if (items) {
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") this.insertImageDataUrl(reader.result);
+          };
+          reader.readAsDataURL(blob);
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+    const text = e.clipboardData?.getData("text/plain");
+    if (text && text.includes('"format":"coframe-elements-v1"')) {
+      try {
+        const parsed = JSON.parse(text) as { format: string; elements?: BoardElement[] };
+        if (parsed.format === "coframe-elements-v1" && Array.isArray(parsed.elements)) {
+          this.pasteElementsList(parsed.elements);
+          e.preventDefault();
+        }
+      } catch {
+        // ignore invalid json
       }
     }
   };
+
+  private pasteElementsList(list: BoardElement[]): void {
+    const now = Date.now();
+    const idMap = new Map<string, string>();
+    list.forEach((el) => idMap.set(el.id, `el_${Math.random().toString(36).slice(2, 10)}`));
+    const newIds: string[] = [];
+    this.store.doc.transact(() => {
+      for (const el of list) {
+        const copy: BoardElement = {
+          ...el,
+          id: idMap.get(el.id)!,
+          x: el.x + 28,
+          y: el.y + 28,
+          points: el.points?.map((p) => ({ ...p, x: p.x + 28, y: p.y + 28 })),
+          from: el.from && idMap.has(el.from.elementId) ? { ...el.from, elementId: idMap.get(el.from.elementId)! } : el.from,
+          to: el.to && idMap.has(el.to.elementId) ? { ...el.to, elementId: idMap.get(el.to.elementId)! } : el.to,
+          zIndex: this.store.getNextZIndex(),
+          locked: false,
+          createdAt: now,
+          updatedAt: now
+        };
+        this.store.elementsMap.set(copy.id, copy);
+        newIds.push(copy.id);
+      }
+      this.store.metaMap.set("updatedAt", now);
+    }, HUMAN_ORIGIN);
+    if (newIds.length > 0) this.selectIds(newIds);
+  }
 
   private onDoubleClick = (e: MouseEvent): void => {
     if (!this.liveCanvas) return;
@@ -1014,6 +1317,7 @@ export class CanvasEngine {
       this.camera.y += e.deltaY / this.camera.zoom;
       this.bgDirty = true;
       this.staticDirty = true;
+      this.liveDirty = true;
       this.callbacks.onCameraChange?.({ ...this.camera });
       this.scheduleSettle();
     }
@@ -1028,26 +1332,20 @@ export class CanvasEngine {
       this.clipboard = Array.from(this.selectedIds)
         .map((id) => this.store.getElement(id))
         .filter((el): el is BoardElement => Boolean(el));
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        const payload = JSON.stringify({ format: "coframe-elements-v1", elements: this.clipboard });
+        void navigator.clipboard.writeText(payload).catch(() => undefined);
+      }
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v" && this.clipboard.length > 0) {
-      const now = Date.now();
-      const newIds: string[] = [];
-      for (const el of this.clipboard) {
-        const copy: BoardElement = {
-          ...el,
-          id: `el_${Math.random().toString(36).slice(2, 10)}`,
-          x: el.x + 28,
-          y: el.y + 28,
-          zIndex: this.store.getNextZIndex(),
-          locked: false,
-          createdAt: now,
-          updatedAt: now
-        };
-        this.store.upsertElement(copy, HUMAN_ORIGIN);
-        newIds.push(copy.id);
-      }
-      this.selectIds(newIds);
+      this.pasteElementsList(this.clipboard);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g" && this.selectedIds.size > 0) {
+      e.preventDefault();
+      if (e.shiftKey) this.ungroupSelected();
+      else this.groupSelected();
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && this.selectedIds.size > 0) {
@@ -1099,7 +1397,12 @@ export class CanvasEngine {
     const dt = Math.min(48, Math.max(1, now - this.lastTick));
     this.lastTick = now;
 
+    this.callbacks.onOverlayTick?.(now);
+    const animating = this.animator.hasActiveAnimations() || this.cameraTween !== null;
+    if (animating) this.liveDirty = true;
+
     this.animator.tick(now, dt);
+    this.callbacks.onPenTelemetry?.(this.animator.activePenSpeed, this.animator.activePenDown);
     if (this.cameraTween) {
       const raw = (now - this.cameraTween.startedAt) / this.cameraTween.durationMs;
       const t = easeOutCubic(raw);
@@ -1109,6 +1412,7 @@ export class CanvasEngine {
       this.camera.zoom = from.zoom + (to.zoom - from.zoom) * t;
       this.bgDirty = true;
       this.staticDirty = true;
+      this.liveDirty = true;
       this.callbacks.onCameraChange?.({ ...this.camera });
       if (raw >= 1) {
         this.cameraTween = null;
@@ -1148,7 +1452,9 @@ export class CanvasEngine {
       this.staticDirty = false;
     }
 
-    if (this.liveCanvas) {
+    const activeInteraction = this.draftStroke !== null || this.marqueeRect !== null || this.snapGuides.length > 0;
+    const stillActive = animating || activeInteraction;
+    if (this.liveCanvas && (this.liveDirty || stillActive || this.hadLiveContent)) {
       const ctx = this.liveCanvas.getContext("2d");
       if (ctx) {
         ctx.save();
@@ -1159,6 +1465,11 @@ export class CanvasEngine {
         const selected = Array.from(this.selectedIds)
           .map((id) => this.store.getElement(id))
           .filter((el): el is BoardElement => Boolean(el));
+        const spotlightEls = this.animator.spotlight
+          ? Array.from(this.animator.spotlight.targetIds)
+              .map((id) => this.store.getElement(id))
+              .filter((el): el is BoardElement => Boolean(el))
+          : [];
         drawLiveOverlay(
           ctx,
           meta.theme,
@@ -1171,10 +1482,17 @@ export class CanvasEngine {
           this.draftStroke,
           now,
           this.marqueeRect,
-          this.snapGuides
+          this.snapGuides,
+          this.animator.emphasisMarks,
+          this.animator.edgeWalks,
+          this.animator.spotlight,
+          spotlightEls,
+          this.getViewportWorldRect()
         );
         ctx.restore();
       }
+      this.liveDirty = false;
+      this.hadLiveContent = stillActive;
     }
 
     this.rafId = requestAnimationFrame(this.loop);

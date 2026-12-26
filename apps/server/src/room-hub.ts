@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { BoardAction, BoardElement, RoomRole, SceneGraph } from "@coframe/schema";
-import { computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
+import { computeFrameBounds, computeTidyLayout, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
 import { BoardStore, EXTERNAL_AGENT_ORIGIN } from "@coframe/canvas-engine";
 import type { McpRoomExecutor } from "@coframe/mcp-server";
 
@@ -16,12 +16,42 @@ export interface RoomActionEvent {
   createdElementId?: string;
 }
 
-export interface RoomTokenRecord {
-  token: string;
+export interface StoredTokenRecord {
+  id: string;
+  tokenHash: string;
+  tokenPrefix: string;
   roomId: string;
   role: RoomRole;
   label: string;
   createdAt: number;
+  expiresAt?: number;
+}
+
+export interface RoomTokenSummary {
+  id: string;
+  tokenPrefix: string;
+  roomId: string;
+  role: RoomRole;
+  label: string;
+  createdAt: number;
+  expiresAt?: number;
+}
+
+export interface MintedRoomToken extends RoomTokenSummary {
+  token: string;
+}
+
+function hashToken(raw: string): string {
+  return crypto.createHash("sha256").update(raw).digest("hex");
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+  } catch {
+    return false;
+  }
 }
 
 type SseListener = (ev: RoomActionEvent) => void;
@@ -29,13 +59,14 @@ type SseListener = (ev: RoomActionEvent) => void;
 /**
  * Production in-process RoomHub:
  * - Maintains authoritative Yjs BoardStore per room, persisted as `.yjs` snapshots on disk.
+ * - Stores SHA-256 hashed scoped tokens with optional TTL expiration and revocation.
  * - Executes MCP / Agent SDK / REST actions with real semantic layout + RBAC + locked-zone enforcement.
  * - Broadcasts real-time action events over SSE to every connected browser tab in that room.
  */
 export class RoomHub implements McpRoomExecutor {
   private rooms = new Map<string, BoardStore>();
   private listeners = new Map<string, Set<SseListener>>();
-  private tokens = new Map<string, RoomTokenRecord>();
+  private tokens = new Map<string, StoredTokenRecord>();
   private persistDir: string;
 
   constructor(persistDir = process.env.COFRAME_DATA_DIR ?? path.resolve(process.cwd(), "data")) {
@@ -57,8 +88,32 @@ export class RoomHub implements McpRoomExecutor {
     try {
       const f = this.tokensFile();
       if (!fs.existsSync(f)) return;
-      const list = JSON.parse(fs.readFileSync(f, "utf8")) as RoomTokenRecord[];
-      for (const rec of list) this.tokens.set(rec.token, rec);
+      const list = JSON.parse(fs.readFileSync(f, "utf8")) as Array<Partial<StoredTokenRecord> & { token?: string }>;
+      const now = Date.now();
+      let migrated = false;
+      for (const rec of list) {
+        if (!rec.roomId || !rec.role || !rec.label) continue;
+        if (rec.expiresAt && rec.expiresAt <= now) {
+          migrated = true;
+          continue;
+        }
+        const tokenHash = rec.tokenHash ?? (rec.token ? hashToken(rec.token) : "");
+        if (!tokenHash) continue;
+        if (rec.token) migrated = true;
+        const id = rec.id ?? `tok_${crypto.randomBytes(6).toString("hex")}`;
+        const tokenPrefix = rec.tokenPrefix ?? (rec.token ? `${rec.token.slice(0, 7)}…` : "cf_…");
+        this.tokens.set(tokenHash, {
+          id,
+          tokenHash,
+          tokenPrefix,
+          roomId: rec.roomId,
+          role: rec.role,
+          label: rec.label,
+          createdAt: rec.createdAt ?? now,
+          expiresAt: rec.expiresAt
+        });
+      }
+      if (migrated) this.saveTokens();
     } catch {
       // ignore corrupted token file
     }
@@ -66,24 +121,85 @@ export class RoomHub implements McpRoomExecutor {
 
   private saveTokens(): void {
     try {
-      fs.writeFileSync(this.tokensFile(), JSON.stringify(Array.from(this.tokens.values()), null, 2));
+      fs.writeFileSync(this.tokensFile(), JSON.stringify(Array.from(this.tokens.values()), null, 2), { mode: 0o600 });
     } catch {
       // ignore
     }
   }
 
-  mintToken(roomId: string, role: RoomRole, label = "External Agent"): RoomTokenRecord {
-    const token = `cf_${crypto.randomBytes(18).toString("hex")}`;
-    const rec: RoomTokenRecord = { token, roomId, role, label, createdAt: Date.now() };
-    this.tokens.set(token, rec);
+  mintToken(
+    roomId: string,
+    role: RoomRole,
+    label = "External Agent",
+    opts?: { ttlMs?: number }
+  ): MintedRoomToken {
+    const token = `cf_${crypto.randomBytes(20).toString("hex")}`;
+    const tokenHash = hashToken(token);
+    const createdAt = Date.now();
+    const expiresAt = opts?.ttlMs && opts.ttlMs > 0 ? createdAt + opts.ttlMs : undefined;
+    const id = `tok_${crypto.randomBytes(6).toString("hex")}`;
+    const tokenPrefix = `${token.slice(0, 9)}…`;
+    const rec: StoredTokenRecord = { id, tokenHash, tokenPrefix, roomId, role, label, createdAt, expiresAt };
+    this.tokens.set(tokenHash, rec);
     this.saveTokens();
-    return rec;
+    return { id, token, tokenPrefix, roomId, role, label, createdAt, expiresAt };
   }
 
-  resolveToken(bearer: string | undefined): RoomTokenRecord | null {
+  listTokens(roomId?: string): RoomTokenSummary[] {
+    const now = Date.now();
+    const out: RoomTokenSummary[] = [];
+    for (const rec of this.tokens.values()) {
+      if (rec.expiresAt && rec.expiresAt <= now) continue;
+      if (roomId && rec.roomId !== roomId) continue;
+      out.push({
+        id: rec.id,
+        tokenPrefix: rec.tokenPrefix,
+        roomId: rec.roomId,
+        role: rec.role,
+        label: rec.label,
+        createdAt: rec.createdAt,
+        expiresAt: rec.expiresAt
+      });
+    }
+    return out.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  revokeToken(tokenId: string, roomId?: string): boolean {
+    for (const [hash, rec] of this.tokens.entries()) {
+      if (rec.id === tokenId && (!roomId || rec.roomId === roomId)) {
+        this.tokens.delete(hash);
+        this.saveTokens();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  resolveToken(bearer: string | undefined): RoomTokenSummary | null {
     if (!bearer) return null;
     const raw = bearer.replace(/^Bearer\s+/i, "").trim();
-    return this.tokens.get(raw) ?? null;
+    if (!raw) return null;
+    const incomingHash = hashToken(raw);
+    const now = Date.now();
+    for (const [storedHash, rec] of this.tokens.entries()) {
+      if (timingSafeEqualHex(storedHash, incomingHash)) {
+        if (rec.expiresAt && rec.expiresAt <= now) {
+          this.tokens.delete(storedHash);
+          this.saveTokens();
+          return null;
+        }
+        return {
+          id: rec.id,
+          tokenPrefix: rec.tokenPrefix,
+          roomId: rec.roomId,
+          role: rec.role,
+          label: rec.label,
+          createdAt: rec.createdAt,
+          expiresAt: rec.expiresAt
+        };
+      }
+    }
+    return null;
   }
 
   listRooms(): Array<{ id: string; title: string; elements: number; updatedAt: number }> {
@@ -344,6 +460,12 @@ export class RoomHub implements McpRoomExecutor {
           },
           EXTERNAL_AGENT_ORIGIN
         );
+        break;
+      }
+
+      case "board.tidy": {
+        const res = computeTidyLayout(store.getElements());
+        store.applyLayoutBatch(res.movedNodes, res.reroutedEdges, EXTERNAL_AGENT_ORIGIN);
         break;
       }
 

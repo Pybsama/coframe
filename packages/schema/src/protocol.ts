@@ -57,7 +57,7 @@ export type SceneDiff = z.infer<typeof SceneDiffSchema>;
 export const RoomRoleSchema = z.enum(["viewer", "commenter", "drafter", "collaborator", "facilitator", "owner"]);
 export type RoomRole = z.infer<typeof RoomRoleSchema>;
 
-export const ModeIdSchema = z.enum(["tutor", "architect", "facilitator", "co-thinker"]);
+export const ModeIdSchema = z.enum(["tutor", "architect", "facilitator", "co-thinker", "explorer"]);
 export type ModeId = z.infer<typeof ModeIdSchema>;
 
 export const ProviderIdSchema = z.enum([
@@ -86,15 +86,6 @@ export const DuplexKnobsSchema = z.object({
   interruption: z.enum(["default", "low", "high"]).default("default")
 });
 export type DuplexKnobs = z.infer<typeof DuplexKnobsSchema>;
-
-export const ReplayMarkerSchema = z.object({
-  id: z.string(),
-  timestampMs: z.number(),
-  kind: z.enum(["turn_start", "checkpoint", "proposal", "decision", "user_interrupt"]),
-  label: z.string(),
-  turnEpoch: z.number().int().optional()
-});
-export type ReplayMarker = z.infer<typeof ReplayMarkerSchema>;
 
 export const ProposalGroupSummarySchema = z.object({
   groupId: z.string(),

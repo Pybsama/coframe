@@ -1,11 +1,14 @@
 import type { BoardAction, BoardElement, QueuedAction } from "@coframe/schema";
 import { getActionLane } from "@coframe/schema";
-import { computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
-import { AI_ORIGIN, type CanvasEngine, EXTERNAL_AGENT_ORIGIN, THEME_PALETTES } from "@coframe/canvas-engine";
+import { buildDiagramLayout, computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
+import { AI_ORIGIN, type CanvasEngine, EXTERNAL_AGENT_ORIGIN, THEME_PALETTES, estimateNaturalDrawDuration } from "@coframe/canvas-engine";
+import { sanitizeSvgIllustration } from "./svg-sanitize.js";
 
 export interface ActionResult {
   ok: boolean;
   elementId?: string;
+  nodeIds?: Record<string, string>;
+  edgeIds?: string[];
   bounds?: { x: number; y: number; w: number; h: number };
   error?: string;
 }
@@ -15,19 +18,22 @@ export interface ActionQueueHooks {
   onWaitingForUser?: (prompt: string, hint?: string) => void;
   onCheckpoint?: (title: string, summary?: string) => void;
   onActionExecuted?: (entry: { label: string; elementId?: string; type: string }) => void;
+  onError?: (message: string) => void;
 }
 
 /**
- * Dual-lane interruptible choreographer:
- * - `attention` lane runs immediately in parallel with speech.
- * - `draw` & `proposal` lanes run sequentially with smooth cursor anticipation & human cadence.
- * - Epoch-based barge-in immediately drops pending actions from stale turns.
+ * Dual-lane interruptible choreographer with NON-BLOCKING interleaved placement:
+ * - When `node.create` / `edge.connect` arrives, its non-overlapping geometry & ID are reserved
+ *   IMMEDIATELY so the model gets its tool result in ~0 ms and starts speaking *while* the pen draws!
+ * - Meanwhile, the actual pen-stroke animation plays sequentially along `drawChain` with zero collisions
+ *   and smooth cursor tracking alongside speech.
  */
 export class ActionQueue {
   private currentEpoch = 1;
   private queue: QueuedAction[] = [];
   private draining = false;
   private drawChain: Promise<void> = Promise.resolve();
+  private reservedElements = new Map<string, BoardElement>();
   private engine: CanvasEngine;
   private hooks: ActionQueueHooks;
   private activeProposalSummary = "Proposed update";
@@ -42,7 +48,7 @@ export class ActionQueue {
   }
 
   getPendingCount(): number {
-    return this.queue.length;
+    return this.queue.length + this.reservedElements.size;
   }
 
   /**
@@ -52,18 +58,58 @@ export class ActionQueue {
     const oldEpoch = this.currentEpoch;
     this.currentEpoch++;
     this.queue = this.queue.filter((q) => q.turnEpoch > oldEpoch);
+    for (const [id, el] of this.reservedElements.entries()) {
+      if ((el.turnEpoch ?? 0) <= oldEpoch) {
+        this.reservedElements.delete(id);
+      }
+    }
     this.engine.animator.cancelEpoch(oldEpoch, (el) => {
       const origin = el.author.kind === "external_agent" ? EXTERNAL_AGENT_ORIGIN : AI_ORIGIN;
       this.engine.store.upsertElement(el, origin, "collaborator");
     });
+    this.engine.markLiveDirty();
     return this.currentEpoch;
   }
 
+  private getAllElementsWithReserved(): BoardElement[] {
+    const existing = this.engine.store.getElements();
+    if (this.reservedElements.size === 0) return existing;
+    const seen = new Set(existing.map((e) => e.id));
+    const merged = [...existing];
+    for (const el of this.reservedElements.values()) {
+      if (!seen.has(el.id)) merged.push(el);
+    }
+    return merged;
+  }
+
+  private lookupElement(id: string): BoardElement | undefined {
+    return this.engine.store.getElement(id) ?? this.reservedElements.get(id);
+  }
+
+  private scheduleVisualDraw(task: () => Promise<void>): void {
+    if (typeof requestAnimationFrame === "undefined") {
+      // Headless tests commit synchronously
+      void task().catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[coframe] draw error:", err);
+        this.hooks.onError?.(msg);
+      });
+      return;
+    }
+    const next = this.drawChain.then(task);
+    this.drawChain = next.then(
+      () => undefined,
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[coframe] drawChain error (recovered):", err);
+        this.hooks.onError?.(msg);
+      }
+    );
+  }
+
   /**
-   * Executes an action inside the queue and returns exact created elementId + bounds
-   * so multi-turn AI tool loops can chain `node_create` -> `edge_connect` accurately.
-   * CRITICAL: `draw` & `proposal` actions serialize through `drawChain` so simultaneous tool calls
-   * in the same model turn NEVER collide on `solvePlacement` or fight over the AI cursor!
+   * Executes tool calls with immediate geometry reservation so AI speech NEVER stalls
+   * waiting for a whole batch of pen animations to finish before speaking!
    */
   async enqueueAndAwait(
     action: BoardAction,
@@ -78,16 +124,7 @@ export class ActionQueue {
       actorName: opts?.actorName ?? "Coframe AI",
       actorKind: opts?.actorKind ?? "ai"
     };
-    const lane = getActionLane(action);
-    if (lane === "attention" || lane === "teaching") {
-      return this.executeOne(queued, opts?.skipIfExists);
-    }
-    const run = this.drawChain.then(() => this.executeOne(queued, opts?.skipIfExists));
-    this.drawChain = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
+    return this.executeOne(queued, opts?.skipIfExists, true);
   }
 
   enqueue(
@@ -106,7 +143,7 @@ export class ActionQueue {
 
     const lane = getActionLane(action);
     if (lane === "attention") {
-      void this.executeOne(queued, opts?.skipIfExists);
+      void this.executeOne(queued, opts?.skipIfExists, false);
       return;
     }
 
@@ -121,57 +158,116 @@ export class ActionQueue {
     while (this.queue.length > 0) {
       const next = this.queue.shift()!;
       if (next.turnEpoch < this.currentEpoch) continue;
-      await this.executeOne(next, skipIfExists);
+      await this.executeOne(next, skipIfExists, false);
       if (typeof requestAnimationFrame !== "undefined" && this.queue.length > 0) {
-        // Brief natural human breathing beat between sequential strokes
-        await new Promise((r) => setTimeout(r, 55));
+        await new Promise((r) => setTimeout(r, 40));
       }
     }
     this.draining = false;
   }
 
-  private async executeOne(item: QueuedAction, skipIfExists = false): Promise<ActionResult> {
+  private async executeOne(item: QueuedAction, skipIfExists = false, nonBlockingDraw = false): Promise<ActionResult> {
     const { action, actorPeerId, actorName, actorKind, turnEpoch } = item;
     if (turnEpoch < this.currentEpoch) return { ok: false, error: "Interrupted by user" };
 
     const store = this.engine.store;
     const meta = store.getMeta();
+    const palette = THEME_PALETTES[meta.theme];
     const origin = actorKind === "external_agent" ? EXTERNAL_AGENT_ORIGIN : AI_ORIGIN;
     const author = { kind: actorKind, peerId: actorPeerId, displayName: actorName };
-    const accent = meta.theme === "dark" ? "#6AD5DA" : "#00696D";
+    const accent = palette.aiAccent;
 
     switch (action.type) {
       case "cursor.move": {
         const pt = this.resolveTargetPoint(action.targetId, action.x, action.y);
         this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, accent, pt.x, pt.y, action.statusLabel);
+        this.engine.markLiveDirty();
         this.hooks.onActionExecuted?.({ label: `Moved cursor${action.statusLabel ? ` · ${action.statusLabel}` : ""}`, elementId: action.targetId, type: action.type });
         return { ok: true, elementId: action.targetId };
       }
 
       case "attention.point": {
+        const target = action.targetId ? this.lookupElement(action.targetId) : undefined;
         const pt = this.resolveTargetPoint(action.targetId, action.x, action.y);
         this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, accent, pt.x, pt.y, action.label ?? "Pointing");
-        this.engine.animator.addRing(pt.x, pt.y, 26, 26, accent, action.durationMs, action.label);
-        this.hooks.onActionExecuted?.({ label: `Pointed at ${action.targetId ?? "canvas"}`, elementId: action.targetId, type: action.type });
+        this.engine.animator.addEmphasis(
+          "point",
+          target ? { x: target.x, y: target.y, w: target.w, h: target.h } : { x: pt.x - 16, y: pt.y - 16, w: 32, h: 32 },
+          accent,
+          action.durationMs,
+          action.label
+        );
+        this.engine.markLiveDirty();
+        this.hooks.onActionExecuted?.({ label: `Pointed at ${target?.text?.split("\n")[0] ?? action.targetId ?? "canvas"}`, elementId: action.targetId, type: action.type });
         return { ok: true, elementId: action.targetId };
       }
 
       case "attention.circle_highlight": {
-        const target = action.targetId ? store.getElement(action.targetId) : undefined;
+        const target = action.targetId ? this.lookupElement(action.targetId) : undefined;
         const cx = target ? target.x + target.w / 2 : action.x ?? 400;
         const cy = target ? target.y + target.h / 2 : action.y ?? 300;
-        const rx = target ? target.w / 2 + 24 : action.radius ?? 68;
-        const ry = target ? target.h / 2 + 20 : (action.radius ?? 68) * 0.68;
-        this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, cx - rx * 0.6, cy + ry * 0.7, "Highlighting");
-        this.engine.animator.addRing(cx, cy, rx, ry, action.color, action.durationMs, action.label);
+        const r = action.radius ?? 68;
+        const rect = target
+          ? { x: target.x, y: target.y, w: target.w, h: target.h }
+          : { x: cx - r * 0.7, y: cy - r * 0.48, w: r * 1.4, h: r * 0.96 };
+        this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, rect.x, rect.y + rect.h + 10, "Highlighting");
+        this.engine.animator.addEmphasis("circle", rect, action.color, action.durationMs, action.label);
+        this.engine.markLiveDirty();
         this.hooks.onActionExecuted?.({ label: `Circled "${target?.text?.split("\n")[0] ?? action.targetId ?? "region"}"`, elementId: action.targetId, type: action.type });
         return { ok: true, elementId: action.targetId };
+      }
+
+      case "attention.spotlight": {
+        const found = action.targetIds
+          .map((id) => this.lookupElement(id))
+          .filter((el): el is BoardElement => Boolean(el));
+        if (found.length === 0) return { ok: false, error: "No matching target elements to spotlight" };
+        this.engine.smoothEnsureVisible(
+          {
+            x: Math.min(...found.map((e) => e.x)),
+            y: Math.min(...found.map((e) => e.y)),
+            w: Math.max(...found.map((e) => e.x + e.w)) - Math.min(...found.map((e) => e.x)),
+            h: Math.max(...found.map((e) => e.y + e.h)) - Math.min(...found.map((e) => e.y))
+          },
+          110
+        );
+        this.engine.animator.setSpotlight(
+          found.map((e) => e.id),
+          action.color,
+          action.durationMs,
+          action.label
+        );
+        const first = found[0]!;
+        this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, first.x - 10, first.y + first.h / 2, action.label ?? "Focusing");
+        this.engine.markLiveDirty();
+        this.hooks.onActionExecuted?.({ label: `Spotlighted ${found.length} element(s)${action.label ? ` · ${action.label}` : ""}`, elementId: first.id, type: action.type });
+        return { ok: true, elementId: first.id };
+      }
+
+      case "attention.walk_edge": {
+        const edge = this.lookupElement(action.edgeId);
+        if (!edge || !edge.points || edge.points.length < 2) {
+          return { ok: false, error: "Edge not found or has no path" };
+        }
+        this.engine.smoothEnsureVisible(edge, 100);
+        this.engine.animator.addEdgeWalk(edge.points, action.color, action.durationMs, action.label);
+        const start = edge.points[0]!;
+        const end = edge.points[edge.points.length - 1]!;
+        this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, start.x, start.y, action.label ?? "Tracing flow");
+        setTimeout(() => {
+          this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, end.x, end.y, action.label ?? "Flow");
+          this.engine.markLiveDirty();
+        }, Math.min(350, action.durationMs * 0.25));
+        this.engine.markLiveDirty();
+        this.hooks.onActionExecuted?.({ label: `Traced flow ${edge.text ? `"${edge.text}"` : action.edgeId}`, elementId: edge.id, type: action.type });
+        return { ok: true, elementId: edge.id };
       }
 
       case "attention.laser_sweep": {
         this.engine.animator.addLaser(action.points, action.color, action.durationMs);
         const last = action.points[action.points.length - 1]!;
         this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, action.color, last.x, last.y, "Showing");
+        this.engine.markLiveDirty();
         return { ok: true };
       }
 
@@ -186,16 +282,19 @@ export class ActionQueue {
 
       case "proposal.begin": {
         this.activeProposalSummary = action.summary;
+        this.hooks.onActionExecuted?.({ label: `Started proposal: "${action.summary}"`, type: action.type });
         return { ok: true };
       }
 
       case "proposal.commit": {
-        store.commitProposalGroup(action.groupId);
+        const count = store.commitProposalGroup(action.groupId);
+        this.hooks.onActionExecuted?.({ label: `Committed proposal (${count})`, type: action.type });
         return { ok: true };
       }
 
       case "proposal.discard": {
-        store.discardProposalGroup(action.groupId);
+        const count = store.discardProposalGroup(action.groupId);
+        this.hooks.onActionExecuted?.({ label: `Discarded proposal (${count})`, type: action.type });
         return { ok: true };
       }
 
@@ -206,14 +305,17 @@ export class ActionQueue {
           if (already) {
             this.engine.smoothEnsureVisible(already);
             this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, accent, already.x + 8, already.y, "Drawing");
-            await this.engine.playVisualReveal(already, turnEpoch, action.durationMs, actorPeerId);
+            this.engine.markLiveDirty();
+            const reveal = () => this.engine.playVisualReveal(already, turnEpoch, action.durationMs, actorPeerId);
+            if (nonBlockingDraw) this.scheduleVisualDraw(reveal);
+            else await reveal();
             return { ok: true, elementId: already.id, bounds: { x: already.x, y: already.y, w: already.w, h: already.h } };
           }
         }
         const size = estimateNodeSize(action.kind, action.text, action.subtext, action.w, action.h);
-        const pos = solvePlacement(action.placement, size, store.getElements(), this.engine.getViewportWorldRect());
+        const allObstacles = this.getAllElementsWithReserved();
+        const pos = solvePlacement(action.placement, size, allObstacles, this.engine.getViewportWorldRect());
         const now = Date.now();
-        const palette = THEME_PALETTES[meta.theme];
         const el: BoardElement = {
           id: action.id ?? `ai_${Math.random().toString(36).slice(2, 9)}`,
           type: action.kind,
@@ -222,7 +324,7 @@ export class ActionQueue {
           w: size.w,
           h: size.h,
           rotation: 0,
-          zIndex: store.getNextZIndex(),
+          zIndex: store.getNextZIndex() + this.reservedElements.size,
           layer: action.layer,
           proposalGroupId: action.proposalGroupId,
           style: action.style ?? meta.defaultStyle,
@@ -257,14 +359,36 @@ export class ActionQueue {
           updatedAt: now
         };
 
-        this.engine.smoothEnsureVisible(el);
-        await this.glideCursorToStart(actorPeerId, actorName, actorKind, accent, pos.x + 8, pos.y, "Drawing");
-        await this.animateAndCommit(el, turnEpoch, Math.max(460, action.durationMs), origin, actorPeerId);
         this.hooks.onActionExecuted?.({
           label: `Drew ${action.kind} "${action.text.split("\n")[0]}"`,
           elementId: el.id,
           type: action.type
         });
+
+        // Reserve immediately so back-to-back calls never collide AND speech can begin immediately!
+        if (typeof requestAnimationFrame === "undefined") {
+          store.upsertElement(el, origin, "collaborator");
+          return { ok: true, elementId: el.id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
+        }
+
+        this.reservedElements.set(el.id, el);
+        const animateTask = async () => {
+          try {
+            if (turnEpoch < this.currentEpoch) return;
+            const livePalette = THEME_PALETTES[store.getMeta().theme];
+            this.engine.smoothEnsureVisible(el);
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, el.x + 8, el.y, "Drawing");
+            await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+          } finally {
+            this.reservedElements.delete(el.id);
+          }
+        };
+
+        if (nonBlockingDraw) {
+          this.scheduleVisualDraw(animateTask);
+        } else {
+          await animateTask();
+        }
         return { ok: true, elementId: el.id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
       }
 
@@ -275,22 +399,32 @@ export class ActionQueue {
         if (action.fillColor !== undefined) patch.fillColor = action.fillColor;
         if (action.semanticRole !== undefined) patch.semanticRole = action.semanticRole;
         if (action.style !== undefined) patch.style = action.style;
+        const reserved = this.reservedElements.get(action.id);
+        if (reserved) {
+          this.reservedElements.set(action.id, { ...reserved, ...patch });
+          return { ok: true, elementId: action.id };
+        }
         const ok = store.updateElement(action.id, patch, origin, "collaborator");
         if (ok) this.hooks.onActionExecuted?.({ label: `Updated ${action.id}`, elementId: action.id, type: action.type });
         return { ok, elementId: action.id, error: ok ? undefined : "Element not found or locked" };
       }
 
       case "node.move": {
-        const existing = store.getElement(action.id);
+        const existing = this.lookupElement(action.id);
         if (!existing) return { ok: false, error: "Element not found" };
         const pos = solvePlacement(
           action.placement,
           { w: existing.w, h: existing.h },
-          store.getElements(),
+          this.getAllElementsWithReserved(),
           this.engine.getViewportWorldRect(),
           new Set([existing.id])
         );
         const ok = store.updateElement(action.id, { x: pos.x, y: pos.y }, origin, "collaborator");
+        if (ok) {
+          this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, accent, pos.x + existing.w / 2, pos.y + existing.h / 2, "Moving");
+          this.engine.markLiveDirty();
+          this.hooks.onActionExecuted?.({ label: `Moved "${existing.text?.split("\n")[0] ?? action.id}"`, elementId: action.id, type: action.type });
+        }
         return { ok, elementId: action.id, bounds: { x: pos.x, y: pos.y, w: existing.w, h: existing.h } };
       }
 
@@ -298,15 +432,16 @@ export class ActionQueue {
         if (skipIfExists && action.id) {
           const already = store.getElement(action.id);
           if (already) {
-            await this.engine.playVisualReveal(already, turnEpoch, action.durationMs, actorPeerId);
+            const reveal = () => this.engine.playVisualReveal(already, turnEpoch, action.durationMs, actorPeerId);
+            if (nonBlockingDraw) this.scheduleVisualDraw(reveal);
+            else await reveal();
             return { ok: true, elementId: already.id };
           }
         }
-        const fromEl = store.getElement(action.fromId);
-        const toEl = store.getElement(action.toId);
+        const fromEl = this.lookupElement(action.fromId);
+        const toEl = this.lookupElement(action.toId);
         if (!fromEl || !toEl) return { ok: false, error: `Missing node (${!fromEl ? action.fromId : action.toId})` };
-        const obstacles = store
-          .getElements()
+        const obstacles = this.getAllElementsWithReserved()
           .filter((e) => e.id !== fromEl.id && e.id !== toEl.id && e.type !== "frame" && e.type !== "arrow" && e.type !== "line")
           .map(elementToRect);
         const pts = routeSmartConnector(elementToRect(fromEl), elementToRect(toEl), obstacles);
@@ -323,10 +458,10 @@ export class ActionQueue {
           w: Math.max(8, maxX - minX),
           h: Math.max(8, maxY - minY),
           rotation: 0,
-          zIndex: Math.max(4, store.getNextZIndex()),
+          zIndex: Math.max(4, store.getNextZIndex() + this.reservedElements.size),
           layer: action.layer,
           proposalGroupId: action.proposalGroupId,
-          style: "crisp",
+          style: action.style ?? meta.defaultStyle,
           seed: Math.floor(Math.random() * 1_000_000),
           strokeColor: action.strokeColor ?? accent,
           fillColor: "transparent",
@@ -348,15 +483,30 @@ export class ActionQueue {
           createdAt: now,
           updatedAt: now
         };
-        const start = pts[0]!;
-        this.engine.smoothEnsureVisible(el);
-        await this.glideCursorToStart(actorPeerId, actorName, actorKind, accent, start.x, start.y, "Connecting");
-        await this.animateAndCommit(el, turnEpoch, Math.max(360, action.durationMs), origin, actorPeerId);
         this.hooks.onActionExecuted?.({
           label: `Connected ${action.fromId} → ${action.toId}${action.label ? ` (${action.label})` : ""}`,
           elementId: el.id,
           type: action.type
         });
+
+        if (typeof requestAnimationFrame === "undefined") {
+          store.upsertElement(el, origin, "collaborator");
+          return { ok: true, elementId: el.id };
+        }
+
+        const start = pts[0]!;
+        const animateTask = async () => {
+          if (turnEpoch < this.currentEpoch) return;
+          const livePalette = THEME_PALETTES[store.getMeta().theme];
+          this.engine.smoothEnsureVisible(el);
+          await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, start.x, start.y, "Connecting");
+          await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+        };
+        if (nonBlockingDraw) {
+          this.scheduleVisualDraw(animateTask);
+        } else {
+          await animateTask();
+        }
         return { ok: true, elementId: el.id };
       }
 
@@ -396,15 +546,20 @@ export class ActionQueue {
           updatedAt: now
         };
         const firstPt = action.points[0]!;
-        this.engine.smoothEnsureVisible(el);
-        await this.glideCursorToStart(actorPeerId, actorName, actorKind, action.strokeColor, firstPt.x, firstPt.y, "Sketching");
-        await this.animateAndCommit(el, turnEpoch, Math.max(420, action.durationMs), origin, actorPeerId);
+        const task = async () => {
+          this.engine.smoothEnsureVisible(el);
+          await this.glideCursorToStart(actorPeerId, actorName, actorKind, action.strokeColor, firstPt.x, firstPt.y, "Sketching");
+          await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+        };
+        this.hooks.onActionExecuted?.({ label: "Sketched freehand mark", elementId: el.id, type: action.type });
+        if (nonBlockingDraw) this.scheduleVisualDraw(task);
+        else await task();
         return { ok: true, elementId: el.id };
       }
 
       case "frame.group": {
         const targets = action.elementIds
-          .map((id) => store.getElement(id))
+          .map((id) => this.lookupElement(id))
           .filter((el): el is BoardElement => Boolean(el));
         if (targets.length === 0) return { ok: false, error: "No matching elements" };
         const bounds = computeFrameBounds(targets);
@@ -444,15 +599,31 @@ export class ActionQueue {
           origin,
           "collaborator"
         );
+        this.hooks.onActionExecuted?.({ label: `Grouped "${action.title}" (${targets.length})`, elementId: id, type: action.type });
         return { ok: true, elementId: id, bounds };
       }
 
       case "annotation.mark": {
-        const target = store.getElement(action.targetId);
+        const target = this.lookupElement(action.targetId);
         if (!target) return { ok: false, error: "Target element not found" };
-        const cx = target.x + target.w / 2;
-        const cy = target.y + target.h / 2;
-        this.engine.animator.addRing(cx, cy, target.w / 2 + 18, target.h / 2 + 14, action.color, 3000, action.note);
+        this.engine.smoothEnsureVisible(target, 96);
+        this.engine.animator.moveCursor(
+          actorPeerId,
+          actorName,
+          actorKind,
+          action.color,
+          target.x + target.w * 0.5,
+          target.y + target.h + 10,
+          action.kind === "check" ? "Checking" : action.kind === "cross" ? "Flagging" : action.kind === "underline" ? "Underlining" : "Annotating"
+        );
+        this.engine.animator.addEmphasis(
+          action.kind,
+          { x: target.x, y: target.y, w: target.w, h: target.h },
+          action.color,
+          Math.max(2600, action.durationMs * 6),
+          action.note
+        );
+        this.engine.markLiveDirty();
         if (action.note) {
           const now = Date.now();
           const annId = action.id ?? `ann_${Math.random().toString(36).slice(2, 9)}`;
@@ -490,14 +661,17 @@ export class ActionQueue {
             origin,
             "collaborator"
           );
-          this.hooks.onActionExecuted?.({ label: `Annotated "${action.note}"`, elementId: annId, type: action.type });
+          this.hooks.onActionExecuted?.({ label: `${action.kind}: "${action.note}"`, elementId: annId, type: action.type });
           return { ok: true, elementId: annId };
         }
+        this.hooks.onActionExecuted?.({ label: `Marked ${action.kind} on ${target.text?.split("\n")[0] ?? action.targetId}`, elementId: target.id, type: action.type });
         return { ok: true, elementId: action.targetId };
       }
 
       case "element.erase": {
+        this.reservedElements.delete(action.id);
         const ok = store.deleteElement(action.id, origin, "collaborator");
+        if (ok) this.hooks.onActionExecuted?.({ label: `Erased ${action.id}${action.reason ? ` (${action.reason})` : ""}`, type: action.type });
         return { ok, error: ok ? undefined : "Element locked, human-owned, or missing" };
       }
 
@@ -509,6 +683,7 @@ export class ActionQueue {
 
       case "teaching.checkpoint": {
         this.hooks.onCheckpoint?.(action.title, action.summary);
+        this.hooks.onActionExecuted?.({ label: `Checkpoint: "${action.title}"`, type: action.type });
         return { ok: true };
       }
 
@@ -534,6 +709,320 @@ export class ActionQueue {
         this.hooks.onCaption?.(action.text, action.source);
         return { ok: true };
       }
+
+      case "board.tidy": {
+        const dir = action.direction === "TB" ? "TB" : "LR";
+        const moved = this.engine.tidyBoard(dir);
+        this.hooks.onActionExecuted?.({ label: `Auto-tidied ${moved} element(s) (${dir})`, type: action.type });
+        return { ok: true };
+      }
+
+      case "diagram.create": {
+        const allObstacles = this.getAllElementsWithReserved();
+        const solved = buildDiagramLayout(
+          {
+            title: action.title,
+            layout: action.layout,
+            direction: action.direction,
+            nodes: action.nodes,
+            edges: action.edges,
+            groups: action.groups,
+            placement: action.placement
+          },
+          allObstacles,
+          this.engine.getViewportWorldRect()
+        );
+        const now = Date.now();
+        const runTag = Math.random().toString(36).slice(2, 7);
+        const style = action.style ?? meta.defaultStyle;
+        const nodeIds: Record<string, string> = {};
+        const edgeIds: string[] = [];
+        const toAnimate: BoardElement[] = [];
+
+        // 1. Group frames (drawn gently beneath member nodes)
+        for (const f of solved.frames) {
+          const el: BoardElement = {
+            id: `fr_${runTag}_${f.id.replace(/[^a-zA-Z0-9_]/g, "")}`,
+            type: "frame",
+            x: f.x,
+            y: f.y,
+            w: f.w,
+            h: f.h,
+            rotation: 0,
+            zIndex: 0,
+            layer: action.layer,
+            proposalGroupId: action.proposalGroupId,
+            style: "crisp",
+            seed: Math.floor(Math.random() * 1_000_000),
+            strokeColor: f.strokeColor ?? accent,
+            fillColor: "rgba(230, 246, 247, 0.25)",
+            strokeWidth: 1.5,
+            strokeDash: "dashed",
+            opacity: 1,
+            locked: false,
+            tags: ["diagram"],
+            author,
+            turnEpoch,
+            text: f.title,
+            fontSize: 12,
+            textAlign: "left",
+            startArrow: "none",
+            endArrow: "none",
+            createdAt: now,
+            updatedAt: now
+          };
+          this.reservedElements.set(el.id, el);
+          toAnimate.push(el);
+        }
+
+        // 2. Diagram heading label
+        if (solved.titleNode) {
+          const t = solved.titleNode;
+          const el: BoardElement = {
+            id: `dt_${runTag}`,
+            type: "text",
+            x: t.x,
+            y: t.y,
+            w: t.w,
+            h: t.h,
+            rotation: 0,
+            zIndex: store.getNextZIndex() + toAnimate.length,
+            layer: action.layer,
+            proposalGroupId: action.proposalGroupId,
+            style: "crisp",
+            seed: 1,
+            strokeColor: palette.ink,
+            fillColor: "transparent",
+            strokeWidth: 1,
+            strokeDash: "solid",
+            opacity: 1,
+            locked: false,
+            tags: ["diagram", "title"],
+            author,
+            turnEpoch,
+            text: t.text,
+            fontSize: 19,
+            textAlign: "left",
+            startArrow: "none",
+            endArrow: "none",
+            createdAt: now,
+            updatedAt: now
+          };
+          this.reservedElements.set(el.id, el);
+          toAnimate.push(el);
+        }
+
+        // 3. Diagram nodes
+        for (const n of solved.nodes) {
+          const realId = `dn_${runTag}_${n.localId.replace(/[^a-zA-Z0-9_]/g, "")}`;
+          nodeIds[n.localId] = realId;
+          const el: BoardElement = {
+            id: realId,
+            type: n.kind,
+            x: n.x,
+            y: n.y,
+            w: n.w,
+            h: n.h,
+            rotation: 0,
+            zIndex: store.getNextZIndex() + toAnimate.length + 1,
+            layer: action.layer,
+            proposalGroupId: action.proposalGroupId,
+            style: n.kind === "code_block" ? "crisp" : style,
+            seed: Math.floor(Math.random() * 1_000_000),
+            strokeColor: n.strokeColor ?? (n.kind === "sticky" ? palette.stickyStroke : accent),
+            fillColor:
+              n.kind === "sticky"
+                ? palette.stickyFill
+                : action.layer === "draft"
+                  ? palette.aiSoft
+                  : n.kind === "code_block"
+                    ? palette.codeFill
+                    : palette.cardFill,
+            strokeWidth: n.isHeader ? 2.2 : 1.9,
+            strokeDash: action.layer === "draft" ? "dashed" : "solid",
+            opacity: 1,
+            locked: false,
+            tags: ["diagram", action.layout],
+            author,
+            turnEpoch,
+            text: n.subtext ? `${n.text}\n${n.subtext}` : n.text,
+            fontSize: 14,
+            textAlign: n.kind === "diamond" || n.kind === "ellipse" || n.isHeader ? "center" : "left",
+            startArrow: "none",
+            endArrow: "arrow",
+            createdAt: now,
+            updatedAt: now
+          };
+          this.reservedElements.set(el.id, el);
+          toAnimate.push(el);
+        }
+
+        // 4. Routed edges / sequence lifelines & messages
+        for (let i = 0; i < solved.edges.length; i++) {
+          const e = solved.edges[i]!;
+          const minX = Math.min(...e.points.map((p) => p.x));
+          const minY = Math.min(...e.points.map((p) => p.y));
+          const maxX = Math.max(...e.points.map((p) => p.x));
+          const maxY = Math.max(...e.points.map((p) => p.y));
+          const eid = `de_${runTag}_${i}`;
+          edgeIds.push(eid);
+          const el: BoardElement = {
+            id: eid,
+            type: e.kind,
+            x: minX,
+            y: minY,
+            w: Math.max(8, maxX - minX),
+            h: Math.max(8, maxY - minY),
+            rotation: 0,
+            zIndex: e.kind === "line" ? 1 : Math.max(4, store.getNextZIndex() + toAnimate.length + 2),
+            layer: action.layer,
+            proposalGroupId: action.proposalGroupId,
+            style: e.kind === "line" && e.dashed ? "crisp" : style,
+            seed: Math.floor(Math.random() * 1_000_000),
+            strokeColor: e.strokeColor ?? accent,
+            fillColor: "transparent",
+            strokeWidth: e.kind === "line" ? 1.4 : 1.9,
+            strokeDash: e.dashed ? "dashed" : "solid",
+            opacity: e.kind === "line" && e.dashed ? 0.55 : 1,
+            locked: false,
+            tags: ["diagram", action.layout],
+            author,
+            turnEpoch,
+            text: e.label,
+            fontSize: 12,
+            textAlign: "center",
+            points: e.points,
+            from: e.fromLocalId && nodeIds[e.fromLocalId] ? { elementId: nodeIds[e.fromLocalId]!, port: "auto" } : undefined,
+            to: e.toLocalId && nodeIds[e.toLocalId] ? { elementId: nodeIds[e.toLocalId]!, port: "auto" } : undefined,
+            startArrow: "none",
+            endArrow: e.kind === "arrow" ? "arrow" : "none",
+            createdAt: now,
+            updatedAt: now
+          };
+          this.reservedElements.set(el.id, el);
+          toAnimate.push(el);
+        }
+
+        const primaryId = Object.values(nodeIds)[0] ?? toAnimate[0]?.id;
+        this.hooks.onActionExecuted?.({
+          label: `Drew ${action.layout} diagram${action.title ? ` "${action.title}"` : ""} (${solved.nodes.length} nodes)`,
+          elementId: primaryId,
+          type: action.type
+        });
+
+        // Headless test mode commits synchronously
+        if (typeof requestAnimationFrame === "undefined") {
+          for (const el of toAnimate) {
+            store.upsertElement(el, origin, "collaborator");
+            this.reservedElements.delete(el.id);
+          }
+          return { ok: true, elementId: primaryId, nodeIds, edgeIds, bounds: solved.bounds };
+        }
+
+        // Frame entire diagram ONCE smoothly, then animate elements sequentially while the AI keeps talking!
+        const animateDiagram = async () => {
+          try {
+            this.engine.smoothEnsureVisible(solved.bounds, 96);
+            for (const el of toAnimate) {
+              if (turnEpoch < this.currentEpoch) {
+                this.reservedElements.delete(el.id);
+                continue;
+              }
+              const startX = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.x ?? el.x : el.x + 8;
+              const startY = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.y ?? el.y : el.y;
+              const livePalette = THEME_PALETTES[store.getMeta().theme];
+              this.engine.animator.moveCursor(
+                actorPeerId,
+                actorName,
+                actorKind,
+                livePalette.aiAccent,
+                startX,
+                startY,
+                el.type === "frame" ? "Framing" : el.type === "arrow" ? "Connecting" : "Drawing"
+              );
+              const dur = Math.min(340, Math.max(150, Math.round(estimateNaturalDrawDuration(el, action.durationMs) * 0.52)));
+              await this.animateAndCommit(el, turnEpoch, dur, origin, actorPeerId);
+              this.reservedElements.delete(el.id);
+            }
+          } finally {
+            for (const el of toAnimate) this.reservedElements.delete(el.id);
+          }
+        };
+
+        if (nonBlockingDraw) {
+          this.scheduleVisualDraw(animateDiagram);
+        } else {
+          await animateDiagram();
+        }
+        return { ok: true, elementId: primaryId, nodeIds, edgeIds, bounds: solved.bounds };
+      }
+
+      case "graphic.svg": {
+        const sanitized = sanitizeSvgIllustration(action.svg, action.w, action.h);
+        if (!sanitized) {
+          return { ok: false, error: "Invalid SVG illustration (must contain a valid <svg>...</svg> element)." };
+        }
+        const allObstacles = this.getAllElementsWithReserved();
+        const spec = action.placement ?? { strategy: "open_viewport" as const, gap: 56 };
+        const pos = solvePlacement(spec, { w: sanitized.width, h: sanitized.height }, allObstacles, this.engine.getViewportWorldRect());
+        const now = Date.now();
+        const id = action.id ?? `svg_${Math.random().toString(36).slice(2, 9)}`;
+        const el: BoardElement = {
+          id,
+          type: "image",
+          x: pos.x,
+          y: pos.y,
+          w: sanitized.width,
+          h: sanitized.height,
+          rotation: 0,
+          zIndex: store.getNextZIndex() + this.reservedElements.size,
+          layer: action.layer,
+          proposalGroupId: action.proposalGroupId,
+          style: "crisp",
+          seed: 1,
+          strokeColor: accent,
+          fillColor: palette.cardFill,
+          strokeWidth: 1,
+          strokeDash: action.layer === "draft" ? "dashed" : "solid",
+          opacity: 1,
+          locked: false,
+          tags: ["illustration", "svg"],
+          author,
+          turnEpoch,
+          text: action.title,
+          fontSize: 12,
+          textAlign: "left",
+          assetUrl: sanitized.dataUrl,
+          startArrow: "none",
+          endArrow: "none",
+          createdAt: now,
+          updatedAt: now
+        };
+        this.hooks.onActionExecuted?.({ label: `Drew illustration "${action.title}"`, elementId: id, type: action.type });
+
+        if (typeof requestAnimationFrame === "undefined") {
+          store.upsertElement(el, origin, "collaborator");
+          return { ok: true, elementId: id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
+        }
+
+        this.reservedElements.set(el.id, el);
+        const drawGraphic = async () => {
+          if (turnEpoch < this.currentEpoch) {
+            this.reservedElements.delete(el.id);
+            return;
+          }
+          this.engine.smoothEnsureVisible(el, 96);
+          await this.glideCursorToStart(actorPeerId, actorName, actorKind, accent, el.x + el.w / 2, el.y + el.h / 2, "Illustrating");
+          store.upsertElement(el, origin, "collaborator");
+          this.reservedElements.delete(el.id);
+          this.engine.animator.addEmphasis("highlight", { x: el.x, y: el.y, w: el.w, h: el.h }, accent, 1400, action.title);
+          this.engine.markLiveDirty();
+        };
+
+        if (nonBlockingDraw) this.scheduleVisualDraw(drawGraphic);
+        else await drawGraphic();
+        return { ok: true, elementId: id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
+      }
     }
   }
 
@@ -549,9 +1038,9 @@ export class ActionQueue {
     const existing = this.engine.animator.cursors.get(peerId);
     const dist = existing ? Math.hypot(x - existing.x, y - existing.y) : 120;
     this.engine.animator.moveCursor(peerId, name, kind, color, x, y, label);
+    this.engine.markLiveDirty();
     if (typeof requestAnimationFrame !== "undefined" && dist > 140) {
-      // Short anticipation travel beat before laying down ink
-      await new Promise((r) => setTimeout(r, Math.min(180, Math.round(dist * 0.28))));
+      await new Promise((r) => setTimeout(r, Math.min(140, Math.round(dist * 0.22))));
     }
   }
 
@@ -564,29 +1053,47 @@ export class ActionQueue {
   ): Promise<void> {
     return new Promise((resolve) => {
       if (typeof requestAnimationFrame === "undefined") {
-        // Headless test / Node environment: commit immediately
         this.engine.store.upsertElement(el, origin, "collaborator");
         resolve();
         return;
       }
-      this.engine.animator.addStroke(
+      let finished = false;
+      let strokeRef: { cancelling: boolean; progress: number } | null = null;
+      const safeResolve = (commit: boolean) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safetyTimer);
+        if (commit && turnEpoch >= this.currentEpoch) {
+          const ok = this.engine.store.upsertElement(el, origin, "collaborator");
+          if (!ok) {
+            const msg = `Canvas refused to write ${el.type} "${el.text ?? el.id}"`;
+            console.warn("[coframe]", msg);
+            this.hooks.onError?.(msg);
+          }
+        }
+        resolve();
+      };
+      // Safety net if a background tab throttles rAF to 0 fps so drawChain NEVER stalls
+      const safetyTimer = setTimeout(() => {
+        safeResolve(!strokeRef?.cancelling);
+      }, Math.max(1800, durationMs + 1500));
+
+      strokeRef = this.engine.animator.addStroke(
         el,
         turnEpoch,
         durationMs,
         () => {
-          if (turnEpoch >= this.currentEpoch) {
-            this.engine.store.upsertElement(el, origin, "collaborator");
-          }
-          resolve();
+          safeResolve(!strokeRef?.cancelling);
         },
         actorPeerId
       );
+      this.engine.markLiveDirty();
     });
   }
 
   private resolveTargetPoint(targetId?: string, x?: number, y?: number): { x: number; y: number } {
     if (targetId) {
-      const el = this.engine.store.getElement(targetId);
+      const el = this.lookupElement(targetId);
       if (el) return { x: el.x + el.w / 2, y: el.y + el.h / 2 };
     }
     return { x: x ?? 480, y: y ?? 300 };

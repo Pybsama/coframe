@@ -83,7 +83,7 @@ export function createWebPlatformBridge(secretMode: "local" | "session" = "local
         return new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
-          input.accept = ".wb,.json";
+          input.accept = ".wb,.json,.excalidraw";
           input.onchange = async () => {
             const file = input.files?.[0];
             if (!file) return resolve(null);

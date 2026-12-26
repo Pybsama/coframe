@@ -3,13 +3,18 @@ import { BoardStore, CanvasEngine } from "@coframe/canvas-engine";
 import { rectsOverlap } from "@coframe/layout-engine";
 import {
   ActionQueue,
+  COFRAME_TOOL_DECLARATIONS,
   base64ToBytes,
   buildCoframeSystemContext,
+  buildSourcesSummary,
   bytesToBase64,
   diffSceneGraphs,
   hasSceneDiffChanges,
   isLeadingSilentChunk,
-  mapToolCallToAction
+  mapToolCallToAction,
+  sanitizeSvgIllustration,
+  searchSources,
+  type SourceItem
 } from "./index.js";
 
 describe("@coframe/ai-core", () => {
@@ -96,5 +101,213 @@ describe("@coframe/ai-core", () => {
       }
     }
     store.destroy();
+  });
+
+  it("indexes and searches dropped reference sources and builds a compact AI manifest", () => {
+    const sources: SourceItem[] = [
+      {
+        id: "s1",
+        kind: "file",
+        name: "raft-notes.md",
+        mimeType: "text/markdown",
+        sizeBytes: 240,
+        charCount: 140,
+        excerpt: "Randomized election timeouts break split votes in Raft.",
+        text: "In Raft consensus, followers wait between 150ms and 300ms before starting a new election term. Randomized election timeouts prevent perpetual split votes.",
+        addedAt: 1
+      },
+      {
+        id: "s2",
+        kind: "link",
+        name: "WebRTC Guide",
+        url: "https://example.com/webrtc",
+        mimeType: "text/html",
+        sizeBytes: 120,
+        charCount: 95,
+        excerpt: "SCTP data channels carry events.",
+        text: "WebRTC DataChannel messages should remain under 48 KiB for reliable cross-browser delivery.",
+        addedAt: 2
+      }
+    ];
+    const hits = searchSources(sources, "split votes 150ms");
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.name).toBe("raft-notes.md");
+    expect(hits[0]?.snippet).toContain("150ms");
+
+    const summary = buildSourcesSummary(sources);
+    expect(summary).toContain("source_search");
+    expect(summary).toContain("raft-notes.md");
+    expect(summary).toContain("https://example.com/webrtc");
+  });
+
+  it("exposes and maps the full whiteboard toolset including spotlight, walk_edge, edits, and proposals", () => {
+    const names = new Set<string>(COFRAME_TOOL_DECLARATIONS.map((t) => t.name));
+    for (const expected of [
+      "attention_point",
+      "attention_laser_sweep",
+      "attention_spotlight",
+      "attention_walk_edge",
+      "camera_pan_to",
+      "node_update",
+      "node_move",
+      "element_erase",
+      "frame_group",
+      "sketch_freehand_path",
+      "proposal_begin",
+      "proposal_commit",
+      "proposal_discard",
+      "teaching_checkpoint"
+    ]) {
+      expect(names.has(expected)).toBe(true);
+    }
+
+    expect(mapToolCallToAction("node_update", { id: "n1", text: "Updated" })).toMatchObject({
+      type: "node.update",
+      id: "n1",
+      text: "Updated"
+    });
+    expect(mapToolCallToAction("node_move", { id: "n1", anchorId: "n0", direction: "below" })).toMatchObject({
+      type: "node.move",
+      id: "n1",
+      placement: { strategy: "relative", anchorId: "n0", direction: "below" }
+    });
+    expect(mapToolCallToAction("attention_spotlight", { targetIds: ["n1", "n2"], label: "Hot path" })).toMatchObject({
+      type: "attention.spotlight",
+      targetIds: ["n1", "n2"],
+      label: "Hot path"
+    });
+    expect(mapToolCallToAction("attention_walk_edge", { edgeId: "e1", label: "RPC" })).toMatchObject({
+      type: "attention.walk_edge",
+      edgeId: "e1",
+      label: "RPC"
+    });
+    expect(mapToolCallToAction("frame_group", { title: "Cluster", elementIds: ["n1"] })).toMatchObject({
+      type: "frame.group",
+      title: "Cluster",
+      elementIds: ["n1"]
+    });
+    expect(mapToolCallToAction("annotation_mark", { targetId: "n1", kind: "check" })).toMatchObject({
+      type: "annotation.mark",
+      kind: "check",
+      color: "#1F6E43"
+    });
+    expect(mapToolCallToAction("proposal_begin", { groupId: "p9", summary: "Add cache" })).toMatchObject({
+      type: "proposal.begin",
+      groupId: "p9"
+    });
+  });
+
+  it("executes spotlight, edge walk, emphasis marks, and sketchy default edge styles in ActionQueue", async () => {
+    const store = new BoardStore("test-human-feel", false);
+    store.updateMeta({ defaultStyle: "sketchy" });
+    const engine = new CanvasEngine(store);
+    const queue = new ActionQueue(engine);
+
+    const n1 = await queue.enqueueAndAwait(mapToolCallToAction("node_create", { id: "a", text: "Client" })!);
+    const n2 = await queue.enqueueAndAwait(mapToolCallToAction("node_create", { id: "b", text: "Server", anchorId: "a", direction: "right" })!);
+    const edge = await queue.enqueueAndAwait(mapToolCallToAction("edge_connect", { id: "e1", fromId: "a", toId: "b", label: "HTTP" })!);
+    expect(n1.ok && n2.ok && edge.ok).toBe(true);
+    expect(store.getElement("e1")?.style).toBe("sketchy");
+
+    const mark = await queue.enqueueAndAwait(mapToolCallToAction("annotation_mark", { targetId: "a", kind: "underline" })!);
+    expect(mark.ok).toBe(true);
+    expect(engine.animator.emphasisMarks.some((m) => m.kind === "underline")).toBe(true);
+
+    const spot = await queue.enqueueAndAwait(mapToolCallToAction("attention_spotlight", { targetIds: ["a", "b"], label: "Core flow" })!);
+    expect(spot.ok).toBe(true);
+    expect(engine.animator.spotlight?.targetIds.has("a")).toBe(true);
+
+    const walk = await queue.enqueueAndAwait(mapToolCallToAction("attention_walk_edge", { edgeId: "e1", label: "GET" })!);
+    expect(walk.ok).toBe(true);
+    expect(engine.animator.edgeWalks.length).toBe(1);
+
+    const conciseCtx = buildCoframeSystemContext("Tutor", {
+      platform: "web",
+      roomId: "r1",
+      boardTitle: "B",
+      modeId: "tutor",
+      providerId: "gemini-live-1",
+      voiceActive: true,
+      visionEnabled: false,
+      fullDuplex: false,
+      responseStyle: "concise"
+    });
+    expect(conciseCtx).toContain("complete answer");
+    expect(conciseCtx).toContain("Great question!");
+
+    store.destroy();
+  });
+
+  it("sanitizes SVG illustrations and executes diagram_create and diagram_illustration in ActionQueue", async () => {
+    const clean = sanitizeSvgIllustration(
+      `<svg viewBox="0 0 300 200" onload="alert(1)"><script>evil()</script><foreignObject>bad</foreignObject><a href="javascript:alert(2)"><rect width="300" height="200" fill="#fff"/></a><text x="20" y="40">Safe</text></svg>`
+    );
+    expect(clean).not.toBeNull();
+    expect(clean!.safeSvg).not.toContain("<script");
+    expect(clean!.safeSvg).not.toContain("foreignObject");
+    expect(clean!.safeSvg).not.toContain("onload");
+    expect(clean!.safeSvg).not.toContain("javascript:");
+    expect(clean!.safeSvg).toContain("xmlns=");
+    expect(clean!.dataUrl.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    expect(sanitizeSvgIllustration("<div>not svg</div>")).toBeNull();
+
+    const store = new BoardStore("test-diagrams", false);
+    const engine = new CanvasEngine(store);
+    const queue = new ActionQueue(engine);
+
+    const dRes = await queue.enqueueAndAwait(
+      mapToolCallToAction("diagram_create", {
+        title: "Auth Flow",
+        layout: "sequence",
+        nodes: [
+          { id: "c", label: "Browser" },
+          { id: "a", label: "API" }
+        ],
+        edges: [{ from: "c", to: "a", label: "Login" }]
+      })!
+    );
+    expect(dRes.ok).toBe(true);
+    expect(dRes.nodeIds?.c).toBeTruthy();
+    expect(dRes.edgeIds?.length).toBeGreaterThanOrEqual(3); // 2 lifelines + 1 message arrow
+
+    const gRes = await queue.enqueueAndAwait(
+      mapToolCallToAction("diagram_illustration", {
+        title: "Bar Chart",
+        svg: `<svg viewBox="0 0 320 180"><rect width="320" height="180" fill="#ffffff"/><rect x="40" y="40" width="60" height="100" fill="#00696d"/></svg>`
+      })!
+    );
+    expect(gRes.ok).toBe(true);
+    expect(store.getElement(gRes.elementId!)?.type).toBe("image");
+
+    const fullCtx = buildCoframeSystemContext("Tutor", {
+      platform: "web",
+      roomId: "r1",
+      boardTitle: "B",
+      modeId: "tutor",
+      providerId: "gemini-live-1",
+      voiceActive: true,
+      visionEnabled: false,
+      fullDuplex: false,
+      responseStyle: "balanced"
+    });
+    expect(fullCtx).toContain("FULL concept or current subtopic");
+    expect(fullCtx).toContain("diagram_create");
+    expect(fullCtx).toContain("diagram_illustration");
+
+    store.destroy();
+  });
+
+  it("extracts PDF BT..ET hex UTF-16BE tokens, maps board_tidy direction, and defines Kids Explorer prompt", async () => {
+    const { extractPdfTextTokens } = await import("./sources.js");
+    const { MODE_SYSTEM_PROMPTS } = await import("./perception.js");
+
+    const samplePdf = "BT <FEFF00480065006C006C006F> Tj [(Water) -220 (Cycle)] TJ (\\(Kids\\)) Tj ET";
+    const parsed = extractPdfTextTokens(samplePdf);
+    expect(parsed).toContain("Hello");
+    expect(parsed).toContain("Water Cycle");
+    expect(parsed).toContain("(Kids)");
+
+    expect(mapToolCallToAction("board_tidy", { direction: "TB" })).toEqual({ type: "board.tidy", direction: "TB" });
+    expect(MODE_SYSTEM_PROMPTS.explorer).toContain("quiz_blank");
   });
 });

@@ -28,7 +28,8 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
   private modelTranscript = "";
   private modelTranscriptId = "oai_m_1";
   private connected = false;
-  private pendingContextNote = "";
+  private modelGenerating = false;
+  private pendingContext = new Map<string, string>();
   private outputModality: "audio" | "text" = "audio";
 
   constructor(model: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini" = "gpt-realtime-2.1") {
@@ -45,6 +46,11 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
   }
 
   private emit(ev: NormalizedLiveEvent): void {
+    if (ev.type === "status") {
+      this.modelGenerating = ev.status === "in_progress";
+    } else if (ev.type === "interrupted" || ev.type === "closed") {
+      this.modelGenerating = false;
+    }
     for (const fn of this.listeners) fn(ev);
   }
 
@@ -57,99 +63,118 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
 
     const pc = new RTCPeerConnection();
     this.pc = pc;
-    if (this.outputModality === "audio" && config.requireMic !== false) {
-      const stream =
-        config.mediaStream ??
-        (await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          video: false
-        }));
-      this.mediaStream = stream;
-      for (const track of stream.getTracks()) pc.addTrack(track, stream);
-      pc.ontrack = (ev) => {
-        if (config.audioElement && ev.streams[0]) {
-          config.audioElement.srcObject = ev.streams[0];
-          void config.audioElement.play().catch(() => undefined);
+    let negotiated = false;
+    try {
+      if (this.outputModality === "audio" && config.requireMic !== false) {
+        const stream =
+          config.mediaStream ??
+          (await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          }));
+        this.mediaStream = stream;
+        for (const track of stream.getTracks()) pc.addTrack(track, stream);
+        pc.ontrack = (ev) => {
+          if (config.audioElement && ev.streams[0]) {
+            config.audioElement.srcObject = ev.streams[0];
+            void config.audioElement.play().catch(() => undefined);
+          }
+        };
+      } else if (this.outputModality === "audio") {
+        pc.ontrack = (ev) => {
+          if (config.audioElement && ev.streams[0]) {
+            config.audioElement.srcObject = ev.streams[0];
+            void config.audioElement.play().catch(() => undefined);
+          }
+        };
+      }
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed") {
+          this.connected = false;
+          if (negotiated) {
+            this.emit({ type: "error", message: "OpenAI Realtime WebRTC connection failed." });
+          }
         }
       };
-    } else if (this.outputModality === "audio") {
-      pc.ontrack = (ev) => {
-        if (config.audioElement && ev.streams[0]) {
-          config.audioElement.srcObject = ev.streams[0];
-          void config.audioElement.play().catch(() => undefined);
+
+      const dc = pc.createDataChannel("oai-events");
+      this.dc = dc;
+      const openPromise = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("OpenAI Realtime DataChannel timed out.")), 15_000);
+        dc.onopen = () => {
+          clearTimeout(timer);
+          this.connected = true;
+          dc.send(
+            JSON.stringify({
+              type: "session.update",
+              session: {
+                instructions: config.systemInstruction,
+                ...(config.voice && this.outputModality === "audio"
+                  ? { audio: { output: { voice: config.voice } } }
+                  : {}),
+                tools: COFRAME_TOOL_DECLARATIONS.map((t) => ({
+                  type: "function",
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.parameters
+                })),
+                tool_choice: "auto"
+              }
+            })
+          );
+          this.emit({ type: "connected" });
+          resolve();
+        };
+        dc.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("OpenAI Realtime DataChannel error."));
+        };
+        dc.onclose = () => {
+          this.connected = false;
+          if (negotiated) {
+            this.emit({ type: "closed", reason: "datachannel_closed" });
+          }
+        };
+      });
+      openPromise.catch(() => undefined);
+      dc.onmessage = (e) => {
+        try {
+          this.handleEvent(JSON.parse(String(e.data)));
+        } catch {
+          // ignore
         }
       };
-    }
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") {
-        this.connected = false;
-        this.emit({ type: "error", message: "OpenAI Realtime WebRTC connection failed." });
+      const offer = await pc.createOffer({ offerToReceiveAudio: this.outputModality === "audio" });
+      await pc.setLocalDescription(offer);
+
+      const res = await fetch(`https://api.openai.com/v1/realtime/calls?model=${encodeURIComponent(this.model)}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/sdp"
+        },
+        body: offer.sdp
+      });
+      if (!res.ok) {
+        throw new Error(`OpenAI Realtime WebRTC failed (${res.status}): ${(await res.text()).slice(0, 260)}`);
       }
-    };
-
-    const dc = pc.createDataChannel("oai-events");
-    this.dc = dc;
-    const openPromise = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("OpenAI Realtime DataChannel timed out.")), 15_000);
-      dc.onopen = () => {
-        clearTimeout(timer);
-        this.connected = true;
-        dc.send(
-          JSON.stringify({
-            type: "session.update",
-            session: {
-              instructions: config.systemInstruction,
-              ...(config.voice && this.outputModality === "audio"
-                ? { audio: { output: { voice: config.voice } } }
-                : {}),
-              tools: COFRAME_TOOL_DECLARATIONS.map((t) => ({
-                type: "function",
-                name: t.name,
-                description: t.description,
-                parameters: t.parameters
-              })),
-              tool_choice: "auto"
-            }
-          })
-        );
-        this.emit({ type: "connected" });
-        resolve();
-      };
-      dc.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("OpenAI Realtime DataChannel error."));
-      };
-      dc.onclose = () => {
-        this.connected = false;
-        this.emit({ type: "closed", reason: "datachannel_closed" });
-      };
-    });
-    dc.onmessage = (e) => {
-      try {
-        this.handleEvent(JSON.parse(String(e.data)));
-      } catch {
-        // ignore
+      const answerSdp = await res.text();
+      await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      await openPromise;
+      negotiated = true;
+    } catch (err) {
+      this.dc?.close();
+      this.pc?.close();
+      this.dc = null;
+      this.pc = null;
+      if (this.mediaStream) {
+        for (const track of this.mediaStream.getTracks()) track.stop();
+        this.mediaStream = null;
       }
-    };
-
-    const offer = await pc.createOffer({ offerToReceiveAudio: this.outputModality === "audio" });
-    await pc.setLocalDescription(offer);
-
-    const res = await fetch(`https://api.openai.com/v1/realtime/calls?model=${encodeURIComponent(this.model)}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/sdp"
-      },
-      body: offer.sdp
-    });
-    if (!res.ok) {
-      throw new Error(`OpenAI Realtime WebRTC failed (${res.status}): ${(await res.text()).slice(0, 260)}`);
+      throw err;
     }
-    const answerSdp = await res.text();
-    await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
-    await openPromise;
   }
 
   private handleEvent(ev: Record<string, unknown>): void {
@@ -255,8 +280,26 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
     });
   }
 
-  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff } | { kind: "deictic"; context: DeicticContext }): void {
-    this.pendingContextNote = `[${event.kind}] ${JSON.stringify(event)}`;
+  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff; proactive?: boolean } | { kind: "deictic"; context: DeicticContext }): void {
+    const note = `[${event.kind}] ${JSON.stringify(event.kind === "deictic" ? event.context : event.diff)}`;
+    this.pendingContext.set(event.kind, note);
+    // Push silently into the OpenAI Realtime conversation context while idle so voice turns see live board edits!
+    if (!this.modelGenerating && this.dc?.readyState === "open") {
+      this.send({
+        type: "conversation.item.create",
+        item: { type: "message", role: "user", content: [{ type: "input_text", text: note }] }
+      });
+      this.pendingContext.delete(event.kind);
+    }
+  }
+
+  updateSystemInstruction(instruction: string): void {
+    if (this.dc?.readyState === "open") {
+      this.send({
+        type: "session.update",
+        session: { instructions: instruction }
+      });
+    }
   }
 
   async sendTextTurn(text: string, mode: "queue" | "immediate"): Promise<void> {
@@ -264,8 +307,9 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
       this.send({ type: "response.cancel" });
       this.send({ type: "output_audio_buffer.clear" });
     }
-    const merged = this.pendingContextNote ? `${this.pendingContextNote}\n\n${text}` : text;
-    this.pendingContextNote = "";
+    const ctxNotes = Array.from(this.pendingContext.values()).join("\n");
+    this.pendingContext.clear();
+    const merged = ctxNotes ? `${ctxNotes}\n\n${text}` : text;
     this.emit({ type: "status", status: "in_progress" });
     this.send({
       type: "conversation.item.create",

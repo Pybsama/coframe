@@ -22,7 +22,10 @@ const GROUPS = [
     title: "Editing & Navigation",
     rows: [
       ["Double-click", "Edit text or arrow label"],
+      ["Ctrl/Cmd + K", "Command palette (jump to anything)"],
       ["Ctrl/Cmd + Z", "Undo (Shift to Redo)"],
+      ["Ctrl/Cmd + Shift + L", "Auto-Tidy flow layout"],
+      ["Ctrl/Cmd + G", "Group (Shift to Ungroup)"],
       ["Ctrl/Cmd + C / V / D", "Copy / Paste / Duplicate"],
       ["Ctrl/Cmd + Wheel", "Zoom at cursor"],
       ["Space + drag", "Pan canvas quickly"],

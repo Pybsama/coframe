@@ -1,4 +1,4 @@
-import type { ModeId } from "@coframe/schema";
+import type { BoardTemplateId, ModeId } from "@coframe/schema";
 
 export interface BoardListEntry {
   id: string;
@@ -6,7 +6,7 @@ export interface BoardListEntry {
   modeId: ModeId;
   parentBoardId?: string;
   updatedAt: number;
-  template?: "blank" | "raft" | "system-design" | "workshop";
+  template?: BoardTemplateId;
 }
 
 const REGISTRY_KEY = "coframe.boards.registry.v1";

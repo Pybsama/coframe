@@ -12,8 +12,10 @@ export interface McpToolDefinition {
   };
 }
 
+const OVERRIDDEN_MCP_NAMES = new Set(["proposal_commit", "proposal_discard", "element_erase"]);
+
 export const COFRAME_MCP_TOOLS: McpToolDefinition[] = [
-  ...COFRAME_TOOL_DECLARATIONS.map((t) => ({
+  ...COFRAME_TOOL_DECLARATIONS.filter((t) => !OVERRIDDEN_MCP_NAMES.has(t.name)).map((t) => ({
     name: t.name,
     description: t.description,
     inputSchema: t.parameters as unknown as Record<string, unknown>,
@@ -96,7 +98,7 @@ export async function handleMcpRpc(
       id,
       result: {
         protocolVersion: "2026-07-28",
-        serverInfo: { name: "coframe-mcp", version: "0.1.0" },
+        serverInfo: { name: "coframe-mcp", version: "0.3.0" },
         capabilities: { tools: {} }
       }
     };

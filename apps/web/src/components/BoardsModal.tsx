@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { FolderOpen, Plus, Trash2, Upload, X } from "lucide-react";
 import type { BoardListEntry } from "@coframe/canvas-engine";
-import type { ModeId } from "@coframe/schema";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
+import type { BoardTemplateId, ModeId } from "@coframe/schema";
 
 interface BoardsModalProps {
   open: boolean;
@@ -9,7 +10,7 @@ interface BoardsModalProps {
   boards: BoardListEntry[];
   activeBoardId: string;
   onSelectBoard: (id: string) => void;
-  onCreateBoard: (title: string, modeId: ModeId, template: "blank" | "raft" | "system-design" | "workshop") => void;
+  onCreateBoard: (title: string, modeId: ModeId, template: BoardTemplateId) => void;
   onDeleteBoard: (id: string) => void;
   onImportBundle: () => void;
 }
@@ -59,30 +60,26 @@ export function BoardsModal({
           </button>
         </div>
 
-        <div className="hub-grid" style={{ gap: 8 }}>
-          {(
-            [
-              ["blank", "Blank Canvas", "co-thinker", "Empty sunlit canvas for fresh thinking"],
-              ["raft", "Raft Consensus Study", "tutor", "Interactive distributed systems lesson"],
-              ["system-design", "System Design", "architect", "Realtime gateway, CRDT, Redis & DB"],
-              ["workshop", "Team Workshop", "facilitator", "Ideas, risks & next-actions board"]
-            ] as const
-          ).map(([tpl, title, mode, desc]) => (
+        <div className="hub-grid" style={{ gap: 8, maxHeight: 260, overflowY: "auto" }}>
+          {BOARD_TEMPLATE_CATALOG.map((tpl) => (
             <button
-              key={tpl}
+              key={tpl.id}
               type="button"
               className="provider-row"
               style={{ textAlign: "left", cursor: "pointer" }}
               onClick={() => {
-                onCreateBoard(tpl === "blank" ? "Untitled Board" : title, mode, tpl);
+                onCreateBoard(tpl.id === "blank" ? "Untitled Board" : tpl.title, tpl.modeId, tpl.id);
                 onClose();
               }}
             >
-              <strong style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13.5 }}>
-                <Plus size={14} color="var(--primary)" aria-hidden="true" />
-                {title}
-              </strong>
-              <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{desc}</span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                <strong style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13.5 }}>
+                  <Plus size={14} color="var(--primary)" aria-hidden="true" />
+                  {tpl.title}
+                </strong>
+                <span className="status-pill byok" style={{ fontSize: 10.5 }}>{BUILTIN_MODE_PACKS[tpl.modeId].name}</span>
+              </div>
+              <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>{tpl.description}</span>
             </button>
           ))}
         </div>

@@ -24,6 +24,57 @@ export const GEMINI_LIVE_PRESET_VOICES = [
   { id: "Aoede", label: "Aoede" }
 ] as const;
 
+/** Normalizes a Live Interactions ID (strips any leading `interactions/` prefix so URL encoding stays clean). */
+export function normalizeInteractionId(id: string): string {
+  return id.trim().replace(/^interactions\//, "");
+}
+
+/**
+ * Builds valid non-OAuth SDP exchange attempts for Gemini Live Interactions `:webrtc`.
+ * Never sends `Authorization: Bearer` — Google reserves `Bearer` strictly for OAuth 2 access tokens!
+ */
+export function buildGeminiWebRtcRequests(
+  interactionId: string,
+  authToken: string
+): Array<{ url: string; headers: Record<string, string>; label: string }> {
+  const cleanId = encodeURIComponent(normalizeInteractionId(interactionId));
+  const baseUrl = `https://generativelanguage.googleapis.com/v1beta/interactions/${cleanId}:webrtc`;
+  return [
+    {
+      url: baseUrl,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": authToken },
+      label: "x-goog-api-key"
+    },
+    {
+      url: baseUrl,
+      headers: { "Content-Type": "application/json", Authorization: `Token ${authToken}` },
+      label: "Authorization: Token"
+    },
+    {
+      url: `${baseUrl}?access_token=${encodeURIComponent(authToken)}`,
+      headers: { "Content-Type": "application/json" },
+      label: "access_token query"
+    }
+  ];
+}
+
+/** Wait briefly for ICE gathering so non-trickle SDP offers carry candidates reliably. */
+function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1500): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === "complete") done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    pc.addEventListener("icegatheringstatechange", onChange);
+  });
+}
+
 /** Translates WebSocket close codes into clear, actionable human messages. */
 export function describeGeminiCloseCode(code: number, reason?: string): string {
   const detail = reason ? ` (${reason})` : "";
@@ -159,11 +210,34 @@ export function parseBidiServerMessage(
   return { setupComplete: false, events };
 }
 
+let syntheticCallCounter = 1;
+
+function parseArgsObject(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+}
+
+export interface PendingStepFunctionCall {
+  id: string;
+  name: string;
+  argsJson: string;
+  argsObj?: Record<string, unknown>;
+}
+
 /** Pure parser for Live Interactions (`v1beta`) server events over WebRTC DataChannel or WS. */
 export function parseLiveInteractionEvent(
   ev: Record<string, unknown>,
   transcriptBuffers: Map<string, string>,
-  now = Date.now()
+  now = Date.now(),
+  pendingStepCalls?: Map<string, PendingStepFunctionCall>
 ): { ready?: boolean; interactionId?: string; events: NormalizedLiveEvent[] } {
   const events: NormalizedLiveEvent[] = [];
   const type = String(ev.event_type ?? "");
@@ -184,6 +258,30 @@ export function parseLiveInteractionEvent(
       | "completed"
       | "failed"
       | "cancelled";
+    if (status === "requires_action" && pendingStepCalls && pendingStepCalls.size > 0) {
+      for (const [key, fc] of pendingStepCalls.entries()) {
+        if (fc.name) {
+          events.push({
+            type: "function_call",
+            callId: fc.id,
+            name: fc.name,
+            args: fc.argsObj ?? parseArgsObject(fc.argsJson)
+          });
+        }
+        pendingStepCalls.delete(key);
+      }
+    }
+    if (status === "idle" || status === "completed") {
+      for (const [id, text] of transcriptBuffers.entries()) {
+        if (text.trim()) {
+          events.push({
+            type: "transcript",
+            entry: { transcriptId: id, source: "model", text: text.trim(), isFinal: true, updatedAt: now }
+          });
+        }
+      }
+      transcriptBuffers.clear();
+    }
     events.push({ type: "status", status });
     return { events };
   }
@@ -237,27 +335,87 @@ export function parseLiveInteractionEvent(
     if (isFinal) transcriptBuffers.delete(transcriptId);
     return { events };
   }
-  if (type === "step.delta") {
-    // Handle text deltas from text-only Live Interactions streams
-    const delta = ev.delta as { type?: string; text?: string } | undefined;
-    if (delta?.type === "text" && typeof delta.text === "string" && delta.text) {
-      const id = String(ev.step_id ?? "model_step");
-      const nextText = (transcriptBuffers.get(id) ?? "") + delta.text;
-      transcriptBuffers.set(id, nextText);
-      events.push({
-        type: "transcript",
-        entry: { transcriptId: id, source: "model", text: nextText, isFinal: false, updatedAt: now }
+  if (type === "step.start") {
+    const step = ev.step as { type?: string; id?: string; name?: string; arguments?: unknown; args?: unknown } | undefined;
+    if (step?.type === "function_call" && pendingStepCalls) {
+      const stepKey = String(ev.step_id ?? ev.index ?? step.id ?? "step_fc");
+      const rawArgs = step.arguments ?? step.args;
+      pendingStepCalls.set(stepKey, {
+        id: String(step.id ?? `fc_${now}_${syntheticCallCounter++}`),
+        name: String(step.name ?? ""),
+        argsJson: typeof rawArgs === "string" ? rawArgs : "",
+        argsObj: rawArgs && typeof rawArgs === "object" ? (rawArgs as Record<string, unknown>) : undefined
       });
     }
     return { events };
   }
+  if (type === "step.delta") {
+    const delta = ev.delta as { type?: string; text?: string; arguments?: string } | undefined;
+    const stepKey = String(ev.step_id ?? ev.index ?? "model_step");
+    // Accumulate incremental function_call JSON arguments when streamed as steps
+    if (delta?.type === "arguments_delta" && typeof delta.arguments === "string" && pendingStepCalls) {
+      const pending = pendingStepCalls.get(stepKey);
+      if (pending) {
+        pending.argsJson += delta.arguments;
+      }
+      return { events };
+    }
+    // Handle text deltas from text-only Live Interactions streams
+    if (delta?.type === "text" && typeof delta.text === "string" && delta.text) {
+      const nextText = (transcriptBuffers.get(stepKey) ?? "") + delta.text;
+      transcriptBuffers.set(stepKey, nextText);
+      events.push({
+        type: "transcript",
+        entry: { transcriptId: stepKey, source: "model", text: nextText, isFinal: false, updatedAt: now }
+      });
+    }
+    return { events };
+  }
+  if (type === "step.stop") {
+    const stepKey = String(ev.step_id ?? ev.index ?? "model_step");
+    if (pendingStepCalls?.has(stepKey)) {
+      const fc = pendingStepCalls.get(stepKey)!;
+      pendingStepCalls.delete(stepKey);
+      if (fc.name) {
+        events.push({
+          type: "function_call",
+          callId: fc.id,
+          name: fc.name,
+          args: fc.argsObj ?? parseArgsObject(fc.argsJson)
+        });
+      }
+    }
+    const finalText = transcriptBuffers.get(stepKey);
+    if (finalText && finalText.trim()) {
+      events.push({
+        type: "transcript",
+        entry: { transcriptId: stepKey, source: "model", text: finalText.trim(), isFinal: true, updatedAt: now }
+      });
+      transcriptBuffers.delete(stepKey);
+    }
+    return { events };
+  }
   if (type === "function_call") {
-    events.push({
-      type: "function_call",
-      callId: String(ev.call_id ?? `fc_${now}`),
-      name: String(ev.name ?? ""),
-      args: (ev.arguments as Record<string, unknown>) ?? {}
-    });
+    const nested = ev.function_call as { id?: string; call_id?: string; name?: string; arguments?: unknown; args?: unknown } | undefined;
+    const name = String(ev.name ?? nested?.name ?? "");
+    const callId = String(ev.call_id ?? ev.id ?? nested?.call_id ?? nested?.id ?? `fc_${now}_${syntheticCallCounter++}`);
+    const args = parseArgsObject(ev.arguments ?? ev.args ?? nested?.arguments ?? nested?.args);
+    if (name) {
+      events.push({ type: "function_call", callId, name, args });
+    }
+    return { events };
+  }
+  if (type === "tool_call" || Array.isArray(ev.function_calls) || Array.isArray(ev.functionCalls)) {
+    const list = (ev.function_calls ?? ev.functionCalls ?? (ev.tool_call as { function_calls?: unknown[]; functionCalls?: unknown[] } | undefined)?.function_calls ?? (ev.tool_call as { functionCalls?: unknown[] } | undefined)?.functionCalls ?? []) as Array<{ id?: string; call_id?: string; name?: string; arguments?: unknown; args?: unknown }>;
+    for (const fc of list) {
+      if (!fc?.name) continue;
+      events.push({
+        type: "function_call",
+        callId: String(fc.call_id ?? fc.id ?? `fc_${now}_${syntheticCallCounter++}`),
+        name: String(fc.name),
+        args: parseArgsObject(fc.arguments ?? fc.args)
+      });
+    }
     return { events };
   }
   if (type === "error") {
@@ -288,6 +446,7 @@ export class GeminiLiveSession implements LiveBoardSession {
   private lastConfig: SessionInitConfig | null = null;
   private interactionId: string | undefined;
   private transcriptBuffers = new Map<string, string>();
+  private pendingStepCalls = new Map<string, PendingStepFunctionCall>();
   private bidiState: BidiParseState = {
     modelTranscriptId: "m_1",
     userTranscriptId: "u_1",
@@ -295,7 +454,8 @@ export class GeminiLiveSession implements LiveBoardSession {
     userBuffer: "",
     sawAudioModality: false
   };
-  private pendingContextNote = "";
+  private pendingContext = new Map<string, string>();
+  private modelGenerating = false;
   private connected = false;
   private closedByClient = false;
   private reconnecting = false;
@@ -316,12 +476,24 @@ export class GeminiLiveSession implements LiveBoardSession {
     return this.connected;
   }
 
+  /** True when the session connected over WebSocket (not WebRTC RTP) and therefore needs client-side PCM mic chunks. */
+  needsClientMicPcm(): boolean {
+    return this.transportMode !== "webrtc";
+  }
+
   on(handler: (ev: NormalizedLiveEvent) => void): () => void {
     this.listeners.add(handler);
     return () => this.listeners.delete(handler);
   }
 
   private emit(ev: NormalizedLiveEvent): void {
+    if (ev.type === "status") {
+      this.modelGenerating = ev.status === "in_progress";
+    } else if (ev.type === "audio_chunk") {
+      this.modelGenerating = true;
+    } else if (ev.type === "interrupted" || ev.type === "closed") {
+      this.modelGenerating = false;
+    }
     for (const fn of this.listeners) fn(ev);
   }
 
@@ -337,15 +509,39 @@ export class GeminiLiveSession implements LiveBoardSession {
       sawAudioModality: (config.outputModality ?? "audio") === "audio"
     };
     this.transcriptBuffers.clear();
+    this.pendingStepCalls.clear();
 
     // 1. If we already have an interactionId + ephemeralToken from /api/live/gemini/session
     if (config.ephemeralToken && config.interactionId) {
-      this.interactionId = config.interactionId;
+      this.interactionId = normalizeInteractionId(config.interactionId);
       // Only use WebRTC when mic streaming is explicitly requested (avoids unnecessary mic prompt on typed turns
       // while still streaming BOTH real 24kHz voice audio AND full text transcripts over Live Interactions WS!).
       if (config.requireMic && (config.outputModality ?? "audio") === "audio") {
         this.transportMode = "webrtc";
-        await this.connectWebRtc(config);
+        try {
+          await this.connectWebRtc(config);
+          return;
+        } catch (rtcErr) {
+          // Cleanly fall back to Live Interactions WS (or direct Bidi WS) if `:webrtc` auth/network rejects!
+          console.warn("[coframe] Gemini WebRTC failed, falling back to WebSocket:", rtcErr);
+          this.cleanupPeer();
+          this.transportMode = "live_ws";
+          try {
+            await this.connectLiveInteractionsWs(config);
+            return;
+          } catch (wsErr) {
+            if (config.apiKey && this.variant === "gemini-live-1") {
+              this.ws?.close();
+              this.ws = null;
+              this.transportMode = "bidi_ws";
+              await this.connectBidiWs(config);
+              return;
+            }
+            const rtcMsg = rtcErr instanceof Error ? rtcErr.message : String(rtcErr);
+            const wsMsg = wsErr instanceof Error ? wsErr.message : String(wsErr);
+            throw new Error(`${rtcMsg} (WebSocket fallback also failed: ${wsMsg})`);
+          }
+        }
       } else {
         this.transportMode = "live_ws";
         await this.connectLiveInteractionsWs(config);
@@ -371,88 +567,150 @@ export class GeminiLiveSession implements LiveBoardSession {
     await this.connectBidiWs(config);
   }
 
+  private cleanupPeer(): void {
+    if (this.dc) {
+      this.dc.onopen = null;
+      this.dc.onclose = null;
+      this.dc.onerror = null;
+      this.dc.onmessage = null;
+      try {
+        this.dc.close();
+      } catch {
+        // ignore
+      }
+      this.dc = null;
+    }
+    if (this.pc) {
+      this.pc.ontrack = null;
+      this.pc.onconnectionstatechange = null;
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pc = null;
+    }
+    if (this.mediaStream) {
+      for (const track of this.mediaStream.getTracks()) track.stop();
+      this.mediaStream = null;
+    }
+  }
+
   private async connectWebRtc(config: SessionInitConfig): Promise<void> {
     const pc = new RTCPeerConnection();
     this.pc = pc;
+    let negotiated = false;
+    let openPromise: Promise<void> | null = null;
 
-    const stream =
-      config.mediaStream ??
-      this.mediaStream ??
-      (await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false
-      }));
-    this.mediaStream = stream;
-    for (const track of stream.getTracks()) {
-      pc.addTrack(track, stream);
-    }
-
-    pc.ontrack = (ev) => {
-      if (config.audioElement && ev.streams[0]) {
-        config.audioElement.srcObject = ev.streams[0];
-        void config.audioElement.play().catch(() => undefined);
+    try {
+      const stream =
+        config.mediaStream ??
+        this.mediaStream ??
+        (await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false
+        }));
+      this.mediaStream = stream;
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
       }
-    };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") {
-        this.connected = false;
-        this.emit({ type: "error", message: "WebRTC peer connection failed." });
-      }
-    };
-
-    const dc = pc.createDataChannel("events");
-    this.dc = dc;
-
-    const openPromise = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Gemini WebRTC DataChannel timed out.")), 15_000);
-      dc.onopen = () => {
-        clearTimeout(timer);
-        this.connected = true;
-        this.emit({ type: "connected", sessionId: config.interactionId });
-        resolve();
-      };
-      dc.onclose = () => {
-        clearTimeout(timer);
-        this.connected = false;
-        if (!this.reconnecting) {
-          this.emit({ type: "closed", reason: this.closedByClient ? "complete" : "datachannel_closed" });
+      pc.ontrack = (ev) => {
+        if (config.audioElement && ev.streams[0]) {
+          config.audioElement.srcObject = ev.streams[0];
+          void config.audioElement.play().catch(() => undefined);
         }
       };
-      dc.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("Gemini WebRTC DataChannel error."));
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed") {
+          this.connected = false;
+          if (negotiated) {
+            this.emit({ type: "error", message: "WebRTC peer connection failed." });
+          }
+        }
       };
-    });
 
-    dc.onmessage = (e) => {
-      try {
-        this.handleLiveInteractionPayload(JSON.parse(String(e.data)));
-      } catch {
-        // ignore malformed event
+      const dc = pc.createDataChannel("events");
+      this.dc = dc;
+
+      openPromise = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Gemini WebRTC DataChannel timed out.")), 15_000);
+        dc.onopen = () => {
+          clearTimeout(timer);
+          this.connected = true;
+          this.emit({ type: "connected", sessionId: this.interactionId ?? config.interactionId });
+          resolve();
+        };
+        dc.onclose = () => {
+          clearTimeout(timer);
+          this.connected = false;
+          if (negotiated && !this.reconnecting) {
+            this.emit({ type: "closed", reason: this.closedByClient ? "complete" : "datachannel_closed" });
+          }
+        };
+        dc.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("Gemini WebRTC DataChannel error."));
+        };
+      });
+      // Prevent unhandled rejection if SDP fetch throws before we await openPromise
+      openPromise.catch(() => undefined);
+
+      dc.onmessage = async (e) => {
+        try {
+          const text =
+            typeof e.data === "string"
+              ? e.data
+              : e.data instanceof Blob
+                ? await e.data.text()
+                : e.data instanceof ArrayBuffer
+                  ? new TextDecoder().decode(e.data)
+                  : String(e.data);
+          this.handleLiveInteractionPayload(JSON.parse(text));
+        } catch {
+          // ignore malformed event
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGathering(pc, 1500);
+      const offerSdp = pc.localDescription?.sdp ?? offer.sdp;
+
+      const token = config.ephemeralToken ?? config.apiKey ?? "";
+      const attempts = buildGeminiWebRtcRequests(this.interactionId ?? config.interactionId!, token);
+      let res: Response | null = null;
+      let lastErrText = "";
+      let lastStatus = 0;
+
+      for (const attempt of attempts) {
+        const candidate = await fetch(attempt.url, {
+          method: "POST",
+          headers: attempt.headers,
+          body: JSON.stringify({ offer_sdp: offerSdp })
+        });
+        if (candidate.ok) {
+          res = candidate;
+          break;
+        }
+        lastStatus = candidate.status;
+        lastErrText = (await candidate.text()).slice(0, 260);
+        // Only retry alternate auth schemes on 401/403
+        if (candidate.status !== 401 && candidate.status !== 403) break;
       }
-    };
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(config.interactionId!)}:webrtc`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${config.ephemeralToken}`
-        },
-        body: JSON.stringify({ offer_sdp: offer.sdp })
+      if (!res) {
+        throw new Error(`Gemini WebRTC negotiation failed (${lastStatus}): ${lastErrText}`);
       }
-    );
-    if (!res.ok) {
-      throw new Error(`Gemini WebRTC negotiation failed (${res.status}): ${(await res.text()).slice(0, 260)}`);
+      const answer = (await res.json()) as { answer_sdp: string };
+      await pc.setRemoteDescription({ type: "answer", sdp: answer.answer_sdp });
+      await openPromise;
+      negotiated = true;
+    } catch (err) {
+      this.cleanupPeer();
+      throw err;
     }
-    const answer = (await res.json()) as { answer_sdp: string };
-    await pc.setRemoteDescription({ type: "answer", sdp: answer.answer_sdp });
-    await openPromise;
   }
 
   private async connectLiveInteractionsWs(config: SessionInitConfig): Promise<void> {
@@ -622,9 +880,19 @@ export class GeminiLiveSession implements LiveBoardSession {
 
       ws.onmessage = async (msg) => {
         try {
-          const text = msg.data instanceof Blob ? await msg.data.text() : String(msg.data);
+          const text =
+            typeof msg.data === "string"
+              ? msg.data
+              : msg.data instanceof Blob
+                ? await msg.data.text()
+                : msg.data instanceof ArrayBuffer
+                  ? new TextDecoder().decode(msg.data)
+                  : String(msg.data);
           const payload = JSON.parse(text) as Record<string, unknown>;
           const { setupComplete, events } = parseBidiServerMessage(payload, this.bidiState);
+          if (payload.toolCall) {
+            console.debug("[coframe][bidi] toolCall:", payload.toolCall);
+          }
           if (setupComplete && !settled) {
             this.connected = true;
             this.emit({ type: "connected" });
@@ -642,7 +910,10 @@ export class GeminiLiveSession implements LiveBoardSession {
   }
 
   private handleLiveInteractionPayload(ev: Record<string, unknown>) {
-    const parsed = parseLiveInteractionEvent(ev, this.transcriptBuffers);
+    const parsed = parseLiveInteractionEvent(ev, this.transcriptBuffers, Date.now(), this.pendingStepCalls);
+    if (ev.event_type === "function_call" || ev.event_type === "tool_call" || ev.event_type === "step.start" || ev.event_type === "step.stop") {
+      console.debug("[coframe][gemini-live] event:", ev.event_type, ev);
+    }
     for (const out of parsed.events) {
       if (out.type === "requires_reconnection") {
         void this.attemptReconnect();
@@ -701,12 +972,14 @@ export class GeminiLiveSession implements LiveBoardSession {
       this.dc.send(raw);
     } else if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(raw);
+    } else {
+      console.warn("[coframe][gemini-live] Dropped outbound message (channel closed):", (payload as { event_type?: string })?.event_type ?? Object.keys(payload as object)[0]);
     }
   }
 
   sendAudioChunk(pcm16kBase64: string): void {
     if (this.transportMode === "webrtc") return; // RTP carries mic audio directly
-    if (this.variant === "gemini-live-duplex-1") {
+    if (this.transportMode === "live_ws") {
       this.sendJson({ event_type: "input.audio.append", data: pcm16kBase64 });
     } else {
       this.sendJson({ realtimeInput: { audio: { data: pcm16kBase64, mimeType: "audio/pcm;rate=16000" } } });
@@ -724,23 +997,51 @@ export class GeminiLiveSession implements LiveBoardSession {
   }
 
   /**
-   * Queues compact spatial/board context so it merges into the next text turn
-   * instead of firing TWO separate user messages back-to-back.
+   * Accumulates spatial/board/instruction updates by kind so none overwrite each other!
+   * On idle BidiGenerateContent voice sessions, pushes silent `clientContent` (`turnComplete: false`)
+   * so Gemini sees what you just circled or sketched BEFORE you finish speaking — never interrupting active output.
    */
-  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff } | { kind: "deictic"; context: DeicticContext }): void {
+  sendContextEvent(event: { kind: "scene_diff"; diff: SceneDiff; proactive?: boolean } | { kind: "deictic"; context: DeicticContext }): void {
     if (this.variant === "gemini-live-duplex-1") return; // Duplex 1 rejects mid-session discrete input turns
-    this.pendingContextNote =
+    const note =
       event.kind === "deictic"
         ? `[spatial_context] ${JSON.stringify(event.context)}`
         : `[board_diff] ${JSON.stringify(event.diff)}`;
+    this.pendingContext.set(event.kind, note);
+
+    if (this.transportMode === "bidi_ws" && !this.modelGenerating && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendJson({
+        clientContent: {
+          turns: [{ role: "user", parts: [{ text: note }] }],
+          turnComplete: false
+        }
+      });
+      this.pendingContext.delete(event.kind);
+    }
+  }
+
+  updateSystemInstruction(instruction: string): void {
+    if (this.variant === "gemini-live-duplex-1") return;
+    const note = `[session_update] Apply these updated mode/board guidelines going forward:\n${instruction.slice(0, 6000)}`;
+    this.pendingContext.set("system", note);
+    if (this.transportMode === "bidi_ws" && !this.modelGenerating && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendJson({
+        clientContent: {
+          turns: [{ role: "user", parts: [{ text: note }] }],
+          turnComplete: false
+        }
+      });
+      this.pendingContext.delete("system");
+    }
   }
 
   async sendTextTurn(text: string, mode: "queue" | "immediate"): Promise<void> {
     if (this.variant === "gemini-live-duplex-1") {
       throw new Error("Mid-session discrete text turns are not supported on Gemini Live Duplex 1. Click Start Voice to talk full-duplex, or switch to Gemini Live 1.");
     }
-    const merged = this.pendingContextNote ? `${this.pendingContextNote}\n\n${text}` : text;
-    this.pendingContextNote = "";
+    const ctxNotes = Array.from(this.pendingContext.values()).join("\n");
+    this.pendingContext.clear();
+    const merged = ctxNotes ? `${ctxNotes}\n\n${text}` : text;
     this.emit({ type: "status", status: "in_progress" });
     if (this.transportMode === "webrtc" || this.transportMode === "live_ws") {
       this.sendJson({ event_type: "input", content: [{ type: "text", text: merged }], mode });
@@ -755,7 +1056,13 @@ export class GeminiLiveSession implements LiveBoardSession {
     } else {
       this.sendJson({
         toolResponse: {
-          functionResponses: [{ id: callId, name, response: { output: result, isError } }]
+          functionResponses: [
+            {
+              id: callId,
+              name,
+              response: isError ? { error: result } : { output: result }
+            }
+          ]
         }
       });
     }

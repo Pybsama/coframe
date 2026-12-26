@@ -29,15 +29,48 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /**
+ * AudioWorklet processor source for low-latency off-main-thread microphone capture (~20–30 ms frames).
+ */
+export const PCM_CAPTURE_WORKLET_CODE = `
+class CoframePcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.bufSize = Math.max(256, Math.round(sampleRate * 0.03)); // ~30ms chunks
+    this.buffer = new Float32Array(this.bufSize);
+    this.offset = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || !input[0]) return true;
+    const ch = input[0];
+    for (let i = 0; i < ch.length; i++) {
+      this.buffer[this.offset++] = ch[i];
+      if (this.offset >= this.bufSize) {
+        const copy = this.buffer.slice(0);
+        this.port.postMessage(copy, [copy.buffer]);
+        this.offset = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("coframe-pcm-capture", CoframePcmCaptureProcessor);
+`;
+
+/**
  * 24 kHz 16-bit LE mono PCM WebAudio scheduler:
  * - Uses the OS device's native AudioContext sample rate (never forces 24 kHz hardware mode, which can
  *   go silent on Windows audio drivers!) and lets WebAudio resample 24 kHz buffers cleanly in C++.
- * - Supports synchronous `unlock()` inside user gestures so Chrome/Edge never leaves playback suspended.
- * - Handles base64url chunks, odd-length leftover bytes, and exposes state/error callbacks for UI feedback.
+ * - Uses per-utterance GainNodes so barge-in flushes fade smoothly over 35 ms (zero audio clicks/pops)
+ *   without muting the very next incoming response!
+ * - Exposes live output waveform level & queued playback duration so AI cursor presence stays synced to speech.
  */
 export class PcmPlaybackQueue {
   private ctx: AudioContext | null = null;
-  private gain: GainNode | null = null;
+  private masterGain: GainNode | null = null;
+  private turnGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private levelBuf = new Uint8Array(128);
   private nextStartTime = 0;
   private sources: AudioBufferSourceNode[] = [];
   private gotRealAudio = false;
@@ -53,14 +86,26 @@ export class PcmPlaybackQueue {
     if (!this.ctx || this.ctx.state === "closed") {
       // Native hardware sample rate prevents silent output on Windows/Bluetooth drivers
       this.ctx = new AudioContext();
-      this.gain = this.ctx.createGain();
-      this.gain.gain.value = 1.0;
-      this.gain.connect(this.ctx.destination);
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 1.0;
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.65;
+      this.levelBuf = new Uint8Array(this.analyser.frequencyBinCount);
+      this.masterGain.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
+      this.turnGain = this.ctx.createGain();
+      this.turnGain.gain.value = 1.0;
+      this.turnGain.connect(this.masterGain);
       this.ctx.onstatechange = () => {
         if (this.ctx) {
           this.onStateChange?.(this.ctx.state === "running" ? "running" : this.ctx.state === "closed" ? "closed" : "suspended");
         }
       };
+    } else if (!this.turnGain && this.masterGain) {
+      this.turnGain = this.ctx.createGain();
+      this.turnGain.gain.value = 1.0;
+      this.turnGain.connect(this.masterGain);
     }
     return this.ctx;
   }
@@ -82,6 +127,28 @@ export class PcmPlaybackQueue {
   getState(): "running" | "suspended" | "closed" {
     if (!this.ctx) return "suspended";
     return this.ctx.state === "running" ? "running" : this.ctx.state === "closed" ? "closed" : "suspended";
+  }
+
+  /** Returns remaining scheduled audio duration in milliseconds (0 when silent). */
+  getQueuedAudioMs(): number {
+    if (!this.ctx) return 0;
+    return Math.max(0, Math.round((this.nextStartTime - this.ctx.currentTime) * 1000));
+  }
+
+  isPlaying(): boolean {
+    return this.sources.length > 0 && this.getQueuedAudioMs() > 10;
+  }
+
+  /** Returns normalized real-time speaking amplitude (0..1) for driving the AI cursor voice halo. */
+  getOutputLevel(): number {
+    if (!this.analyser || !this.isPlaying()) return 0;
+    this.analyser.getByteTimeDomainData(this.levelBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.levelBuf.length; i++) {
+      const v = (this.levelBuf[i]! - 128) / 128;
+      sumSq += v * v;
+    }
+    return Math.min(1, Math.sqrt(sumSq / this.levelBuf.length) * 4.2);
   }
 
   enqueuePcm24k(base64: string, sampleRate = 24_000): boolean {
@@ -124,7 +191,7 @@ export class PcmPlaybackQueue {
     }
 
     const ctx = this.ensureContext();
-    if (!ctx || !this.gain) return false;
+    if (!ctx || !this.turnGain) return false;
     if (ctx.state === "suspended") {
       void ctx
         .resume()
@@ -145,7 +212,7 @@ export class PcmPlaybackQueue {
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(this.gain);
+    src.connect(this.turnGain);
     const now = ctx.currentTime;
     const startAt = Math.max(now + 0.025, this.nextStartTime);
     src.start(startAt);
@@ -158,26 +225,213 @@ export class PcmPlaybackQueue {
     return true;
   }
 
-  /** Hard flush for turn-based models (gemini-live-1 / openai-realtime / modular TTS). Do NOT call on Duplex 1 VAD! */
-  flush(): void {
-    for (const s of this.sources) {
-      try {
-        s.stop();
-      } catch {
-        // already stopped
-      }
-    }
+  /**
+   * Click-free barge-in flush for turn-based models:
+   * ramps the outgoing utterance's GainNode down over ~35 ms while immediately swapping in a fresh GainNode
+   * so incoming words right after an interruption are crisp and never clipped.
+   * Do NOT call on Duplex 1 VAD!
+   */
+  flush(fadeMs = 36): void {
+    const oldSources = this.sources;
+    const oldGain = this.turnGain;
     this.sources = [];
     this.leftoverByte = null;
     this.gotRealAudio = false;
-    this.nextStartTime = this.ctx ? this.ctx.currentTime : 0;
+
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    this.nextStartTime = now;
+
+    // Immediately swap in a fresh GainNode at unity so subsequent audio chunks start cleanly
+    const freshGain = this.ctx.createGain();
+    freshGain.gain.value = 1.0;
+    freshGain.connect(this.masterGain);
+    this.turnGain = freshGain;
+
+    if (oldGain && oldSources.length > 0 && fadeMs > 0) {
+      const fadeSec = Math.min(0.08, fadeMs / 1000);
+      try {
+        oldGain.gain.cancelScheduledValues(now);
+        oldGain.gain.setValueAtTime(Math.max(0.0001, oldGain.gain.value), now);
+        oldGain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      } catch {
+        // ignore WebAudio scheduling edge cases
+      }
+      for (const s of oldSources) {
+        try {
+          s.stop(now + fadeSec + 0.008);
+        } catch {
+          // already stopped
+        }
+      }
+      setTimeout(() => {
+        try {
+          oldGain.disconnect();
+        } catch {
+          // ignore
+        }
+      }, fadeMs + 35);
+    } else {
+      for (const s of oldSources) {
+        try {
+          s.stop();
+        } catch {
+          // already stopped
+        }
+      }
+      try {
+        oldGain?.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /** Plays a gentle two-note chime so users can confirm browser audio output without using API quota. */
+  playTestChime(): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return false;
+    if (ctx.state === "suspended") void ctx.resume();
+    const now = ctx.currentTime;
+    const notes = [440, 659.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      env.gain.setValueAtTime(0.001, now + i * 0.11);
+      env.gain.exponentialRampToValueAtTime(0.14, now + i * 0.11 + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.18);
+      osc.connect(env);
+      env.connect(this.masterGain!);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.2);
+    });
+    return true;
   }
 
   async close(): Promise<void> {
-    this.flush();
+    this.flush(0);
     await this.ctx?.close();
     this.ctx = null;
-    this.gain = null;
+    this.masterGain = null;
+    this.turnGain = null;
+    this.analyser = null;
+  }
+}
+
+/**
+ * Ultra-subtle synthesized whiteboard micro-SFX (zero external assets):
+ * - Quiet filtered marker-on-glass scratch modulated by live AI pen-tip speed.
+ * - Soft ascending/warm chime when the AI hands the pen back for a checkpoint.
+ */
+export class WhiteboardSfx {
+  private ctx: AudioContext | null = null;
+  private noiseNode: AudioBufferSourceNode | null = null;
+  private filter: BiquadFilterNode | null = null;
+  private markerGain: GainNode | null = null;
+  private enabled = false;
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) this.setMarkerVelocity(0, false);
+  }
+
+  private ensureReady(): AudioContext | null {
+    if (!this.enabled || typeof AudioContext === "undefined") return null;
+    if (!this.ctx || this.ctx.state === "closed") {
+      this.ctx = new AudioContext();
+    }
+    if (this.ctx.state === "suspended") return null;
+    return this.ctx;
+  }
+
+  private ensureMarkerLoop(ctx: AudioContext): void {
+    if (this.noiseNode) return;
+    const len = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    // Soft pink-ish filtered noise resembles a felt-tip whiteboard marker
+    let b0 = 0;
+    let b1 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99 * b0 + white * 0.05;
+      b1 = 0.96 * b1 + white * 0.09;
+      ch[i] = (b0 + b1 + white * 0.25) * 0.7;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1850;
+    filter.Q.value = 1.9;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+
+    this.noiseNode = src;
+    this.filter = filter;
+    this.markerGain = gain;
+  }
+
+  /** Modulates marker scratch loudness & pitch gently from tip speed (px/s). */
+  setMarkerVelocity(speedPxPerSec: number, active: boolean): void {
+    if (!this.enabled) {
+      if (this.markerGain && this.ctx) {
+        this.markerGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.025);
+      }
+      return;
+    }
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    this.ensureMarkerLoop(ctx);
+    if (!this.markerGain || !this.filter) return;
+    const norm = active ? Math.max(0.08, Math.min(1, speedPxPerSec / 650)) : 0;
+    const targetGain = active ? norm * 0.042 : 0;
+    const targetFreq = 1350 + norm * 1450;
+    this.markerGain.gain.setTargetAtTime(targetGain, ctx.currentTime, active ? 0.018 : 0.035);
+    this.filter.frequency.setTargetAtTime(targetFreq, ctx.currentTime, 0.03);
+  }
+
+  playTurnChime(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, now + i * 0.08);
+      env.gain.setValueAtTime(0.0001, now + i * 0.08);
+      env.gain.exponentialRampToValueAtTime(0.045, now + i * 0.08 + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.22);
+      osc.connect(env);
+      env.connect(ctx.destination);
+      osc.start(now + i * 0.08);
+      osc.stop(now + i * 0.08 + 0.24);
+    });
+  }
+
+  async close(): Promise<void> {
+    try {
+      this.noiseNode?.stop();
+    } catch {
+      // ignore
+    }
+    this.noiseNode = null;
+    this.filter = null;
+    this.markerGain = null;
+    await this.ctx?.close();
+    this.ctx = null;
   }
 }
 
