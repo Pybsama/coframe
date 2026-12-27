@@ -169,6 +169,7 @@ codex mcp add coframe --url http://localhost:8787/mcp
 | `Alt + drag` | Bypass magnetic alignment snap guides |
 | `Double-click` | Edit node text or arrow label |
 | `Ctrl/Cmd + G` (`Shift`) | Group / Ungroup selection |
+| `Ctrl/Cmd + Shift + M` | Cycle workspace lens (Study → Design → All) |
 | `Ctrl/Cmd + Shift + L` | Auto-Tidy layered flow layout (Undo-able) |
 | `Ctrl/Cmd + Z` (`Shift`) | Undo / Redo |
 | `?` | Toggle Keyboard Shortcuts modal |
