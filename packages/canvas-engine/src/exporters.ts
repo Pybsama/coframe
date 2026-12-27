@@ -253,6 +253,164 @@ export function exportToMarkdown(store: BoardStore): string {
 }
 
 /**
+ * Exports a structured Architectural Decision Record (ADR) Markdown document for engineering teams,
+ * combining board architecture (Mermaid), key components, recorded decisions, trade-offs, and action items.
+ */
+export function exportBoardAsAdr(store: BoardStore): string {
+  const meta = store.getMeta();
+  const elements = store.getElements();
+  const memory = store.getMemory();
+  const decisions = memory.filter((m) => m.kind === "decision");
+  const questions = memory.filter((m) => m.kind === "open_question");
+  const actions = memory.filter((m) => m.kind === "action_item");
+  const components = elements.filter(
+    (e) =>
+      e.type !== "arrow" &&
+      e.type !== "line" &&
+      e.type !== "freehand" &&
+      e.type !== "frame" &&
+      e.layer !== "annotation" &&
+      Boolean(e.text?.trim())
+  );
+  const annotations = elements.filter((e) => e.layer === "annotation" && Boolean(e.text?.trim()));
+  const mermaid = exportToMermaid(elements);
+  const dateStr = new Date(meta.updatedAt).toISOString().slice(0, 10);
+
+  const lines: string[] = [
+    `# ADR: ${meta.title}`,
+    "",
+    `- **Status:** Proposed`,
+    `- **Date:** ${dateStr}`,
+    `- **Source:** Coframe Live Whiteboard`,
+    "",
+    "## Context & Architecture",
+    "",
+    "```mermaid",
+    mermaid,
+    "```",
+    ""
+  ];
+
+  if (components.length > 0) {
+    lines.push("## Components & Responsibilities", "");
+    for (const c of components.slice(0, 30)) {
+      const firstLine = (c.text ?? "").split("\n")[0]!.trim();
+      const rest = (c.text ?? "").split("\n").slice(1).join(" · ").trim();
+      lines.push(`- **${firstLine}**${rest ? `: ${rest}` : ""}${c.layer === "draft" ? " *(Draft proposal)*" : ""}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Decisions", "");
+  if (decisions.length > 0) {
+    for (const d of decisions) lines.push(`- [x] ${d.text}`);
+  } else {
+    lines.push("- *(No explicit decisions recorded yet — capture them with AI memory or team notes.)*");
+  }
+  lines.push("");
+
+  if (annotations.length > 0) {
+    lines.push("## Review Notes & Flagged Risks", "");
+    for (const a of annotations) {
+      lines.push(`- **${(a.annotationKind ?? "note").toUpperCase()}:** ${a.text}`);
+    }
+    lines.push("");
+  }
+
+  if (questions.length > 0) {
+    lines.push("## Open Questions & Trade-offs", "");
+    for (const q of questions) lines.push(`- [ ] ${q.text}`);
+    lines.push("");
+  }
+
+  if (actions.length > 0) {
+    lines.push("## Next Steps / Action Items", "");
+    for (const a of actions) lines.push(`- [ ] ${a.text}${a.owner ? ` (@${a.owner})` : ""}`);
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Exports a Student Chapter Mastery Study Sheet in clean Markdown with visual map,
+ * formulas, key takeaways, recall checkpoints, and open doubts.
+ */
+export function exportBoardAsStudySheet(store: BoardStore): string {
+  const meta = store.getMeta();
+  const elements = store.getElements();
+  const memory = store.getMemory();
+  const mastered = memory.filter((m) => m.kind === "concept_mastered");
+  const questions = memory.filter((m) => m.kind === "open_question");
+  const formulas = elements.filter((e) => e.type === "math" && Boolean(e.text?.trim()));
+  const codeSnippets = elements.filter((e) => e.type === "code_block" && Boolean(e.text?.trim()));
+  const keyCards = elements.filter(
+    (e) =>
+      (e.type === "rect" || e.type === "sticky" || e.type === "ellipse" || e.type === "diamond") &&
+      e.semanticRole !== "quiz_blank" &&
+      Boolean(e.text?.trim())
+  );
+  const quizzes = elements.filter((e) => e.semanticRole === "quiz_blank");
+  const mermaid = exportToMermaid(elements);
+
+  const lines: string[] = [
+    `# Study Sheet: ${meta.title}`,
+    "",
+    `- **Generated:** ${new Date(meta.updatedAt).toISOString().slice(0, 10)}`,
+    `- **Concepts Mapped:** ${keyCards.length}`,
+    "",
+    "## Visual Concept Map",
+    "",
+    "```mermaid",
+    mermaid,
+    "```",
+    ""
+  ];
+
+  if (keyCards.length > 0) {
+    lines.push("## Core Ideas", "");
+    for (const c of keyCards.slice(0, 30)) {
+      const parts = (c.text ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+      lines.push(`- **${parts[0]}**${parts.length > 1 ? ` — ${parts.slice(1).join(" · ")}` : ""}`);
+    }
+    lines.push("");
+  }
+
+  if (formulas.length > 0) {
+    lines.push("## Key Formulas", "");
+    for (const f of formulas) lines.push(`- \`${f.text}\``);
+    lines.push("");
+  }
+
+  if (codeSnippets.length > 0) {
+    lines.push("## Code Examples", "");
+    for (const c of codeSnippets) {
+      lines.push("```" + (c.language ?? ""), c.text ?? "", "```", "");
+    }
+  }
+
+  if (mastered.length > 0) {
+    lines.push("## Checkpoints Mastered", "");
+    for (const m of mastered) lines.push(`- [x] ${m.text}`);
+    lines.push("");
+  }
+
+  if (quizzes.length > 0) {
+    lines.push("## Active Recall Prompts", "");
+    for (const q of quizzes) lines.push(`- [ ] ${q.text || "Fill in the blank"}`);
+    lines.push("");
+  }
+
+  if (questions.length > 0) {
+    lines.push("## Doubts to Revisit", "");
+    for (const q of questions) lines.push(`- [ ] ${q.text}`);
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+/**
  * Generates a print-ready HTML study & planning sheet (save as PDF via browser Print).
  */
 export function exportBoardPrintHtml(store: BoardStore): string {

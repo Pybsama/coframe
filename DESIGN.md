@@ -29,3 +29,8 @@ Coframe Studio is built around calm, tactile drafting clarity. The interface tre
 - Flat tonal elevation with `1px solid #DCD8D2` and ambient shadow `0 2px 8px rgba(27,28,26,0.06)`.
 - Radii: `6px` buttons/pills, `8px` docks/bars, `12px` modals, `9999px` Voice Orb & avatars.
 - Motion: `100ms ease-out` state changes, `180ms cubic-bezier(0.2, 0, 0, 1)` enter, `120ms` exit.
+
+## Human-Like Drawing & Progressive Disclosure
+
+- **Zero Spawning, Zero Snaps:** Every AI-created shape traces its perimeter, sweeps its cursor across text lines while writing, glides smoothly via `MoveAnimation` when repositioned, and sketches SVG illustrations polyline-by-polyline in causal story order.
+- **Workspace Lenses & Progressive Disclosure:** The top bar surfaces **Study / Design / All** lenses so students and engineering teams get tailored quick actions immediately, while MCP server setup and scoped agent token minting stay tucked behind **Developer & MCP Mode** in Settings.

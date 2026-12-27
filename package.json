@@ -1,8 +1,8 @@
 {
   "name": "coframe",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Open-source real-time voice AI whiteboard for students, developers, and teams.",
+  "description": "Open-source real-time voice & text AI collaborative whiteboard for students learning visually and teams designing systems.",
   "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@11.8.0",

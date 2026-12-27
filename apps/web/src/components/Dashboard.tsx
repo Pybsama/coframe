@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Trash2,
   Upload
@@ -53,6 +54,9 @@ interface DashboardProps {
   onDefaultStyleChange: (s: RenderStyle) => void;
   onEtiquetteChange: (e: AiEtiquette) => void;
   onStatus: (msg: string) => void;
+  onStartDemo?: () => void;
+  devMode?: boolean;
+  onDevModeChange?: (enabled: boolean) => void;
 }
 
 export function Dashboard({
@@ -82,7 +86,10 @@ export function Dashboard({
   onGridChange,
   onDefaultStyleChange,
   onEtiquetteChange,
-  onStatus
+  onStatus,
+  onStartDemo,
+  devMode = false,
+  onDevModeChange
 }: DashboardProps) {
   const [tab, setTab] = useState<DashboardTab>("boards");
   const [query, setQuery] = useState("");
@@ -103,7 +110,7 @@ export function Dashboard({
   const navItems: Array<{ id: DashboardTab; label: string; icon: React.ReactNode }> = [
     { id: "boards", label: "Whiteboards", icon: <FolderKanban size={16} aria-hidden="true" /> },
     { id: "keys", label: "AI & Keys", icon: <KeyRound size={16} aria-hidden="true" /> },
-    { id: "mcp", label: "MCP & Apps", icon: <Network size={16} aria-hidden="true" /> },
+    ...(devMode ? [{ id: "mcp" as const, label: "MCP & Apps", icon: <Network size={16} aria-hidden="true" /> }] : []),
     { id: "settings", label: "Settings", icon: <Settings size={16} aria-hidden="true" /> }
   ];
 
@@ -165,6 +172,16 @@ export function Dashboard({
                 <p className="dash-sub">Start a blank canvas, pick a template, or reopen any saved session.</p>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                {onStartDemo && (
+                  <button
+                    type="button"
+                    className="drawer-cta secondary"
+                    style={{ width: "auto", borderColor: "var(--secondary)", color: "var(--secondary)" }}
+                    onClick={onStartDemo}
+                  >
+                    <Sparkles size={15} aria-hidden="true" /> Watch Live Demo
+                  </button>
+                )}
                 <button type="button" className="drawer-cta secondary" style={{ width: "auto" }} onClick={onImportBundle}>
                   <Upload size={15} aria-hidden="true" /> Import .wb
                 </button>
@@ -429,6 +446,27 @@ export function Dashboard({
                 </select>
               </label>
             </div>
+
+            {onDevModeChange && (
+              <label
+                className="hub-card"
+                style={{ marginTop: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, cursor: "pointer" }}
+              >
+                <div>
+                  <strong style={{ fontSize: 13.5, display: "block" }}>Developer &amp; MCP Mode</strong>
+                  <span style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
+                    Show MCP server setup, Connect Apps toolbar button, and scoped agent token minting.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={devMode}
+                  onChange={(e) => onDevModeChange(e.target.checked)}
+                  aria-label="Enable Developer and MCP Mode"
+                  style={{ width: 17, height: 17, accentColor: "var(--secondary)" }}
+                />
+              </label>
+            )}
 
             <div className="hub-card" style={{ marginTop: 14 }}>
               <div className="hub-card-head">

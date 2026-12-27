@@ -1,8 +1,8 @@
-import type { BoardAction, BoardElement, QueuedAction } from "@coframe/schema";
+import type { BoardAction, BoardElement, Point, QueuedAction } from "@coframe/schema";
 import { getActionLane } from "@coframe/schema";
 import { buildDiagramLayout, computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
 import { AI_ORIGIN, type CanvasEngine, EXTERNAL_AGENT_ORIGIN, THEME_PALETTES, estimateNaturalDrawDuration } from "@coframe/canvas-engine";
-import { sanitizeSvgIllustration } from "./svg-sanitize.js";
+import { extractSvgStrokePolylines, sanitizeSvgIllustration } from "./svg-sanitize.js";
 
 export interface ActionResult {
   ok: boolean;
@@ -19,14 +19,117 @@ export interface ActionQueueHooks {
   onCheckpoint?: (title: string, summary?: string) => void;
   onActionExecuted?: (entry: { label: string; elementId?: string; type: string }) => void;
   onError?: (message: string) => void;
+  /** Optional live voice state check so drawing beats can pace with active AI speech */
+  isSpeaking?: () => boolean;
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "into", "that", "this", "then", "step", "node", "box", "data", "flow"
+]);
+
+/**
+ * Orders diagram elements in human "story order" instead of batching all frames -> all nodes -> all edges:
+ * 1. Title first (anchors the visual)
+ * 2. Causal topological/BFS walk of nodes, emitting each edge IMMEDIATELY once both endpoints are drawn
+ * 3. Any remaining edges (e.g. sequence lifelines or free arrows)
+ * 4. Group frames LAST (wrapping completed clusters just like a human draws a dashed boundary around finished boxes)
+ */
+export function orderDiagramElementsForStory(params: {
+  titleEl?: BoardElement;
+  nodeOrder: string[];
+  nodeElByLocalId: Map<string, BoardElement>;
+  edges: Array<{ el: BoardElement; fromLocalId?: string; toLocalId?: string }>;
+  frameEls: BoardElement[];
+}): BoardElement[] {
+  const ordered: BoardElement[] = [];
+  if (params.titleEl) ordered.push(params.titleEl);
+
+  const inDegree = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+  for (const localId of params.nodeOrder) {
+    inDegree.set(localId, 0);
+    adj.set(localId, []);
+  }
+  for (const e of params.edges) {
+    if (e.fromLocalId && e.toLocalId && adj.has(e.fromLocalId) && inDegree.has(e.toLocalId) && e.fromLocalId !== e.toLocalId) {
+      adj.get(e.fromLocalId)!.push(e.toLocalId);
+      inDegree.set(e.toLocalId, (inDegree.get(e.toLocalId) ?? 0) + 1);
+    }
+  }
+
+  // Topological / BFS causal walk seeded by in-degree 0 roots in layout order
+  const visited = new Set<string>();
+  const bfsQueue: string[] = [];
+  for (const localId of params.nodeOrder) {
+    if ((inDegree.get(localId) ?? 0) === 0) {
+      bfsQueue.push(localId);
+      visited.add(localId);
+    }
+  }
+
+  const emittedNodes = new Set<string>();
+  const emittedEdges = new Set<number>();
+
+  const flushReadyEdges = () => {
+    for (let i = 0; i < params.edges.length; i++) {
+      if (emittedEdges.has(i)) continue;
+      const e = params.edges[i]!;
+      const fromReady = !e.fromLocalId || emittedNodes.has(e.fromLocalId);
+      const toReady = !e.toLocalId || emittedNodes.has(e.toLocalId);
+      if (e.fromLocalId && e.toLocalId && fromReady && toReady) {
+        ordered.push(e.el);
+        emittedEdges.add(i);
+      }
+    }
+  };
+
+  const emitNode = (localId: string) => {
+    if (emittedNodes.has(localId)) return;
+    const el = params.nodeElByLocalId.get(localId);
+    if (!el) return;
+    ordered.push(el);
+    emittedNodes.add(localId);
+    flushReadyEdges();
+  };
+
+  while (bfsQueue.length > 0) {
+    const cur = bfsQueue.shift()!;
+    emitNode(cur);
+    for (const next of adj.get(cur) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        bfsQueue.push(next);
+      }
+    }
+  }
+
+  // Emit any cyclic or disconnected nodes in original layout order
+  for (const localId of params.nodeOrder) {
+    emitNode(localId);
+  }
+
+  // Emit any remaining edges (e.g. lifelines or edges missing localId endpoints)
+  for (let i = 0; i < params.edges.length; i++) {
+    if (!emittedEdges.has(i)) {
+      ordered.push(params.edges[i]!.el);
+      emittedEdges.add(i);
+    }
+  }
+
+  // Wrap completed clusters in group frames last
+  for (const f of params.frameEls) {
+    ordered.push(f);
+  }
+
+  return ordered;
 }
 
 /**
  * Dual-lane interruptible choreographer with NON-BLOCKING interleaved placement:
  * - When `node.create` / `edge.connect` arrives, its non-overlapping geometry & ID are reserved
  *   IMMEDIATELY so the model gets its tool result in ~0 ms and starts speaking *while* the pen draws!
- * - Meanwhile, the actual pen-stroke animation plays sequentially along `drawChain` with zero collisions
- *   and smooth cursor tracking alongside speech.
+ * - Meanwhile, the actual pen-stroke animation plays sequentially along `drawChain` with zero collisions,
+ *   causal story ordering, and smooth speech-paced cursor tracking.
  */
 export class ActionQueue {
   private currentEpoch = 1;
@@ -37,10 +140,23 @@ export class ActionQueue {
   private engine: CanvasEngine;
   private hooks: ActionQueueHooks;
   private activeProposalSummary = "Proposed update";
+  private recentCaptionBuffer = "";
+  private lastCaptionAt = 0;
 
   constructor(engine: CanvasEngine, hooks: ActionQueueHooks = {}) {
     this.engine = engine;
     this.hooks = hooks;
+  }
+
+  /**
+   * Feeds live AI speech transcript chunks into the choreographer so upcoming drawing beats
+   * can naturally synchronize with the keywords the AI is currently explaining aloud.
+   */
+  notifyCaptionText(text: string): void {
+    const clean = text.trim().toLowerCase();
+    if (!clean) return;
+    this.recentCaptionBuffer = `${this.recentCaptionBuffer} ${clean}`.slice(-700);
+    this.lastCaptionAt = Date.now();
   }
 
   getEpoch(): number {
@@ -57,6 +173,7 @@ export class ActionQueue {
   interrupt(): number {
     const oldEpoch = this.currentEpoch;
     this.currentEpoch++;
+    this.recentCaptionBuffer = "";
     this.queue = this.queue.filter((q) => q.turnEpoch > oldEpoch);
     for (const [id, el] of this.reservedElements.entries()) {
       if ((el.turnEpoch ?? 0) <= oldEpoch) {
@@ -419,13 +536,56 @@ export class ActionQueue {
           this.engine.getViewportWorldRect(),
           new Set([existing.id])
         );
-        const ok = store.updateElement(action.id, { x: pos.x, y: pos.y }, origin, "collaborator");
-        if (ok) {
-          this.engine.animator.moveCursor(actorPeerId, actorName, actorKind, accent, pos.x + existing.w / 2, pos.y + existing.h / 2, "Moving");
-          this.engine.markLiveDirty();
-          this.hooks.onActionExecuted?.({ label: `Moved "${existing.text?.split("\n")[0] ?? action.id}"`, elementId: action.id, type: action.type });
+        const reserved = this.reservedElements.get(action.id);
+        if (reserved) {
+          this.reservedElements.set(action.id, { ...reserved, x: pos.x, y: pos.y });
+          return { ok: true, elementId: action.id, bounds: { x: pos.x, y: pos.y, w: existing.w, h: existing.h } };
         }
-        return { ok, elementId: action.id, bounds: { x: pos.x, y: pos.y, w: existing.w, h: existing.h } };
+        this.hooks.onActionExecuted?.({ label: `Moved "${existing.text?.split("\n")[0] ?? action.id}"`, elementId: action.id, type: action.type });
+
+        // Headless test mode commits synchronously
+        if (typeof requestAnimationFrame === "undefined") {
+          const ok = store.updateElement(action.id, { x: pos.x, y: pos.y }, origin, "collaborator");
+          if (ok) this.engine.recomputeConnectedArrowsFor(new Set([action.id]), origin);
+          return { ok, elementId: action.id, bounds: { x: pos.x, y: pos.y, w: existing.w, h: existing.h } };
+        }
+
+        const moveTask = async () => {
+          if (turnEpoch < this.currentEpoch) return;
+          const liveEl = store.getElement(action.id) ?? existing;
+          const livePalette = THEME_PALETTES[store.getMeta().theme];
+          this.engine.smoothEnsureVisible({ x: pos.x, y: pos.y, w: liveEl.w, h: liveEl.h }, 96);
+          await this.glideCursorToStart(
+            actorPeerId,
+            actorName,
+            actorKind,
+            livePalette.aiAccent,
+            liveEl.x + liveEl.w * 0.5,
+            liveEl.y + Math.min(22, liveEl.h * 0.25),
+            "Moving"
+          );
+          const dist = Math.hypot(pos.x - liveEl.x, pos.y - liveEl.y);
+          const dur = Math.round(Math.min(620, Math.max(240, 180 + dist * 0.55)));
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(safety);
+              store.updateElement(action.id, { x: pos.x, y: pos.y }, origin, "collaborator");
+              this.engine.recomputeConnectedArrowsFor(new Set([action.id]), origin);
+              this.engine.markStaticDirty();
+              resolve();
+            };
+            const safety = setTimeout(finish, dur + 1200);
+            this.engine.animator.addMove(liveEl, pos.x, pos.y, dur, finish, actorPeerId);
+            this.engine.markStaticDirty();
+          });
+        };
+
+        if (nonBlockingDraw) this.scheduleVisualDraw(moveTask);
+        else await moveTask();
+        return { ok: true, elementId: action.id, bounds: { x: pos.x, y: pos.y, w: existing.w, h: existing.h } };
       }
 
       case "edge.connect": {
@@ -565,41 +725,57 @@ export class ActionQueue {
         const bounds = computeFrameBounds(targets);
         const now = Date.now();
         const id = action.id ?? `fr_${Math.random().toString(36).slice(2, 9)}`;
-        store.upsertElement(
-          {
-            id,
-            type: "frame",
-            x: bounds.x,
-            y: bounds.y,
-            w: bounds.w,
-            h: bounds.h,
-            rotation: 0,
-            zIndex: 0,
-            layer: action.layer,
-            proposalGroupId: action.proposalGroupId,
-            style: "crisp",
-            seed: Math.floor(Math.random() * 1_000_000),
-            strokeColor: action.strokeColor ?? accent,
-            fillColor: "rgba(230, 246, 247, 0.3)",
-            strokeWidth: 1.5,
-            strokeDash: "dashed",
-            opacity: 1,
-            locked: false,
-            tags: [],
-            author,
-            turnEpoch,
-            text: action.title,
-            fontSize: 12,
-            textAlign: "left",
-            startArrow: "none",
-            endArrow: "none",
-            createdAt: now,
-            updatedAt: now
-          },
-          origin,
-          "collaborator"
-        );
+        const frameEl: BoardElement = {
+          id,
+          type: "frame",
+          x: bounds.x,
+          y: bounds.y,
+          w: bounds.w,
+          h: bounds.h,
+          rotation: 0,
+          zIndex: 0,
+          layer: action.layer,
+          proposalGroupId: action.proposalGroupId,
+          style: "crisp",
+          seed: Math.floor(Math.random() * 1_000_000),
+          strokeColor: action.strokeColor ?? accent,
+          fillColor: "rgba(230, 246, 247, 0.3)",
+          strokeWidth: 1.5,
+          strokeDash: "dashed",
+          opacity: 1,
+          locked: false,
+          tags: [],
+          author,
+          turnEpoch,
+          text: action.title,
+          fontSize: 12,
+          textAlign: "left",
+          startArrow: "none",
+          endArrow: "none",
+          createdAt: now,
+          updatedAt: now
+        };
         this.hooks.onActionExecuted?.({ label: `Grouped "${action.title}" (${targets.length})`, elementId: id, type: action.type });
+
+        if (typeof requestAnimationFrame === "undefined") {
+          store.upsertElement(frameEl, origin, "collaborator");
+          return { ok: true, elementId: id, bounds };
+        }
+
+        this.reservedElements.set(frameEl.id, frameEl);
+        const drawFrame = async () => {
+          try {
+            if (turnEpoch < this.currentEpoch) return;
+            const livePalette = THEME_PALETTES[store.getMeta().theme];
+            this.engine.smoothEnsureVisible(frameEl, 96);
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, frameEl.x + 12, frameEl.y, "Framing");
+            await this.animateAndCommit(frameEl, turnEpoch, estimateNaturalDrawDuration(frameEl), origin, actorPeerId);
+          } finally {
+            this.reservedElements.delete(frameEl.id);
+          }
+        };
+        if (nonBlockingDraw) this.scheduleVisualDraw(drawFrame);
+        else await drawFrame();
         return { ok: true, elementId: id, bounds };
       }
 
@@ -627,41 +803,55 @@ export class ActionQueue {
         if (action.note) {
           const now = Date.now();
           const annId = action.id ?? `ann_${Math.random().toString(36).slice(2, 9)}`;
-          store.upsertElement(
-            {
-              id: annId,
-              type: "text",
-              x: target.x + target.w + 26,
-              y: target.y + 8,
-              w: 220,
-              h: 52,
-              rotation: 0,
-              zIndex: store.getNextZIndex(),
-              layer: "annotation",
-              style: "crisp",
-              seed: 1,
-              strokeColor: action.color,
-              fillColor: "transparent",
-              strokeWidth: 1.5,
-              strokeDash: "solid",
-              opacity: 1,
-              locked: false,
-              tags: ["annotation"],
-              author,
-              turnEpoch,
-              text: action.note,
-              fontSize: 13,
-              textAlign: "left",
-              annotationKind: action.kind,
-              startArrow: "none",
-              endArrow: "none",
-              createdAt: now,
-              updatedAt: now
-            },
-            origin,
-            "collaborator"
-          );
+          const annEl: BoardElement = {
+            id: annId,
+            type: "text",
+            x: target.x + target.w + 26,
+            y: target.y + 8,
+            w: 220,
+            h: 52,
+            rotation: 0,
+            zIndex: store.getNextZIndex() + this.reservedElements.size,
+            layer: "annotation",
+            style: "crisp",
+            seed: 1,
+            strokeColor: action.color,
+            fillColor: "transparent",
+            strokeWidth: 1.5,
+            strokeDash: "solid",
+            opacity: 1,
+            locked: false,
+            tags: ["annotation"],
+            author,
+            turnEpoch,
+            text: action.note,
+            fontSize: 13,
+            textAlign: "left",
+            annotationKind: action.kind,
+            startArrow: "none",
+            endArrow: "none",
+            createdAt: now,
+            updatedAt: now
+          };
           this.hooks.onActionExecuted?.({ label: `${action.kind}: "${action.note}"`, elementId: annId, type: action.type });
+
+          if (typeof requestAnimationFrame === "undefined") {
+            store.upsertElement(annEl, origin, "collaborator");
+            return { ok: true, elementId: annId };
+          }
+
+          this.reservedElements.set(annEl.id, annEl);
+          const drawNote = async () => {
+            try {
+              if (turnEpoch < this.currentEpoch) return;
+              await this.glideCursorToStart(actorPeerId, actorName, actorKind, action.color, annEl.x, annEl.y + 16, "Writing");
+              await this.animateAndCommit(annEl, turnEpoch, estimateNaturalDrawDuration(annEl, action.durationMs), origin, actorPeerId);
+            } finally {
+              this.reservedElements.delete(annEl.id);
+            }
+          };
+          if (nonBlockingDraw) this.scheduleVisualDraw(drawNote);
+          else await drawNote();
           return { ok: true, elementId: annId };
         }
         this.hooks.onActionExecuted?.({ label: `Marked ${action.kind} on ${target.text?.split("\n")[0] ?? action.targetId}`, elementId: target.id, type: action.type });
@@ -737,9 +927,14 @@ export class ActionQueue {
         const style = action.style ?? meta.defaultStyle;
         const nodeIds: Record<string, string> = {};
         const edgeIds: string[] = [];
-        const toAnimate: BoardElement[] = [];
+        const frameEls: BoardElement[] = [];
+        let titleEl: BoardElement | undefined;
+        const nodeOrder: string[] = [];
+        const nodeElByLocalId = new Map<string, BoardElement>();
+        const edgeEntries: Array<{ el: BoardElement; fromLocalId?: string; toLocalId?: string }> = [];
+        let zOffset = 0;
 
-        // 1. Group frames (drawn gently beneath member nodes)
+        // 1. Group frames (built with zIndex 0, animated LAST in story order to wrap completed clusters!)
         for (const f of solved.frames) {
           const el: BoardElement = {
             id: `fr_${runTag}_${f.id.replace(/[^a-zA-Z0-9_]/g, "")}`,
@@ -772,13 +967,13 @@ export class ActionQueue {
             updatedAt: now
           };
           this.reservedElements.set(el.id, el);
-          toAnimate.push(el);
+          frameEls.push(el);
         }
 
-        // 2. Diagram heading label
+        // 2. Diagram heading label (drawn FIRST to anchor the concept)
         if (solved.titleNode) {
           const t = solved.titleNode;
-          const el: BoardElement = {
+          titleEl = {
             id: `dt_${runTag}`,
             type: "text",
             x: t.x,
@@ -786,7 +981,7 @@ export class ActionQueue {
             w: t.w,
             h: t.h,
             rotation: 0,
-            zIndex: store.getNextZIndex() + toAnimate.length,
+            zIndex: store.getNextZIndex() + (++zOffset),
             layer: action.layer,
             proposalGroupId: action.proposalGroupId,
             style: "crisp",
@@ -808,8 +1003,7 @@ export class ActionQueue {
             createdAt: now,
             updatedAt: now
           };
-          this.reservedElements.set(el.id, el);
-          toAnimate.push(el);
+          this.reservedElements.set(titleEl.id, titleEl);
         }
 
         // 3. Diagram nodes
@@ -824,7 +1018,7 @@ export class ActionQueue {
             w: n.w,
             h: n.h,
             rotation: 0,
-            zIndex: store.getNextZIndex() + toAnimate.length + 1,
+            zIndex: store.getNextZIndex() + (++zOffset),
             layer: action.layer,
             proposalGroupId: action.proposalGroupId,
             style: n.kind === "code_block" ? "crisp" : style,
@@ -854,7 +1048,8 @@ export class ActionQueue {
             updatedAt: now
           };
           this.reservedElements.set(el.id, el);
-          toAnimate.push(el);
+          nodeOrder.push(n.localId);
+          nodeElByLocalId.set(n.localId, el);
         }
 
         // 4. Routed edges / sequence lifelines & messages
@@ -874,7 +1069,7 @@ export class ActionQueue {
             w: Math.max(8, maxX - minX),
             h: Math.max(8, maxY - minY),
             rotation: 0,
-            zIndex: e.kind === "line" ? 1 : Math.max(4, store.getNextZIndex() + toAnimate.length + 2),
+            zIndex: e.kind === "line" ? 1 : Math.max(4, store.getNextZIndex() + (++zOffset)),
             layer: action.layer,
             proposalGroupId: action.proposalGroupId,
             style: e.kind === "line" && e.dashed ? "crisp" : style,
@@ -900,8 +1095,17 @@ export class ActionQueue {
             updatedAt: now
           };
           this.reservedElements.set(el.id, el);
-          toAnimate.push(el);
+          edgeEntries.push({ el, fromLocalId: e.fromLocalId, toLocalId: e.toLocalId });
         }
+
+        // Order in human causal story order: title -> causal nodes interleaved with edges -> frames last
+        const toAnimate = orderDiagramElementsForStory({
+          titleEl,
+          nodeOrder,
+          nodeElByLocalId,
+          edges: edgeEntries,
+          frameEls
+        });
 
         const primaryId = Object.values(nodeIds)[0] ?? toAnimate[0]?.id;
         this.hooks.onActionExecuted?.({
@@ -919,28 +1123,46 @@ export class ActionQueue {
           return { ok: true, elementId: primaryId, nodeIds, edgeIds, bounds: solved.bounds };
         }
 
-        // Frame entire diagram ONCE smoothly, then animate elements sequentially while the AI keeps talking!
+        // Frame entire diagram ONCE smoothly, then draw in causal story order paced with live AI speech!
         const animateDiagram = async () => {
           try {
             this.engine.smoothEnsureVisible(solved.bounds, 96);
-            for (const el of toAnimate) {
+            for (let idx = 0; idx < toAnimate.length; idx++) {
+              const el = toAnimate[idx]!;
               if (turnEpoch < this.currentEpoch) {
                 this.reservedElements.delete(el.id);
                 continue;
               }
+              // Brisk human beat pause & lightweight speech-caption sync (never stalls the pen!)
+              if (idx > 0) {
+                const isMajorNode = el.type !== "arrow" && el.type !== "line";
+                await this.waitForSpeechBeat(
+                  isMajorNode ? el.text : undefined,
+                  turnEpoch,
+                  isMajorNode ? 45 : 18,
+                  isMajorNode ? 240 : 45
+                );
+                if (turnEpoch < this.currentEpoch) {
+                  this.reservedElements.delete(el.id);
+                  continue;
+                }
+              }
               const startX = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.x ?? el.x : el.x + 8;
               const startY = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.y ?? el.y : el.y;
               const livePalette = THEME_PALETTES[store.getMeta().theme];
-              this.engine.animator.moveCursor(
+              await this.glideCursorToStart(
                 actorPeerId,
                 actorName,
                 actorKind,
                 livePalette.aiAccent,
                 startX,
                 startY,
-                el.type === "frame" ? "Framing" : el.type === "arrow" ? "Connecting" : "Drawing"
+                el.type === "frame" ? "Framing" : el.type === "arrow" ? "Connecting" : el.type === "text" ? "Writing" : "Drawing"
               );
-              const dur = Math.min(340, Math.max(150, Math.round(estimateNaturalDrawDuration(el, action.durationMs) * 0.52)));
+              const baseDur = estimateNaturalDrawDuration(el, action.durationMs);
+              const dur = el.type === "arrow" || el.type === "line"
+                ? Math.min(210, Math.max(110, Math.round(baseDur * 0.52)))
+                : Math.min(340, Math.max(170, Math.round(baseDur * 0.62)));
               await this.animateAndCommit(el, turnEpoch, dur, origin, actorPeerId);
               this.reservedElements.delete(el.id);
             }
@@ -982,7 +1204,7 @@ export class ActionQueue {
           seed: 1,
           strokeColor: accent,
           fillColor: palette.cardFill,
-          strokeWidth: 1,
+          strokeWidth: 1.6,
           strokeDash: action.layer === "draft" ? "dashed" : "solid",
           opacity: 1,
           locked: false,
@@ -1005,24 +1227,75 @@ export class ActionQueue {
           return { ok: true, elementId: id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
         }
 
+        const svgPaths = extractSvgStrokePolylines(sanitized.safeSvg, el.w, el.h, el.x, el.y);
         this.reservedElements.set(el.id, el);
         const drawGraphic = async () => {
-          if (turnEpoch < this.currentEpoch) {
+          try {
+            if (turnEpoch < this.currentEpoch) return;
+            const livePalette = THEME_PALETTES[store.getMeta().theme];
+            this.engine.smoothEnsureVisible(el, 96);
+            const firstPt = svgPaths[0]?.[0] ?? { x: el.x + 16, y: el.y + 16 };
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, firstPt.x, firstPt.y, "Sketching");
+            // Brisk hand-sketched SVG reveal (~620ms - 1300ms) so visuals land while explaining!
+            const sketchDuration = svgPaths.length > 0
+              ? Math.min(1300, Math.max(620, 420 + svgPaths.length * 48))
+              : 460;
+            await this.animateAndCommit(el, turnEpoch, sketchDuration, origin, actorPeerId, svgPaths);
+          } finally {
             this.reservedElements.delete(el.id);
-            return;
           }
-          this.engine.smoothEnsureVisible(el, 96);
-          await this.glideCursorToStart(actorPeerId, actorName, actorKind, accent, el.x + el.w / 2, el.y + el.h / 2, "Illustrating");
-          store.upsertElement(el, origin, "collaborator");
-          this.reservedElements.delete(el.id);
-          this.engine.animator.addEmphasis("highlight", { x: el.x, y: el.y, w: el.w, h: el.h }, accent, 1400, action.title);
-          this.engine.markLiveDirty();
         };
 
         if (nonBlockingDraw) this.scheduleVisualDraw(drawGraphic);
         else await drawGraphic();
         return { ok: true, elementId: id, bounds: { x: el.x, y: el.y, w: el.w, h: el.h } };
       }
+    }
+  }
+
+  /**
+   * Brief human beat pause + optional speech-caption sync so elements draw in rhythm
+   * with the AI's voice instead of racing ahead or dumping all at once.
+   * Always returns immediately in headless test mode and caps wait strictly to avoid stalls.
+   */
+  private async waitForSpeechBeat(
+    label: string | undefined,
+    turnEpoch: number,
+    minPauseMs = 150,
+    maxWaitMs = 820
+  ): Promise<void> {
+    if (typeof requestAnimationFrame === "undefined") return;
+    if (turnEpoch < this.currentEpoch) return;
+
+    if (minPauseMs > 0) {
+      await new Promise((r) => setTimeout(r, minPauseMs));
+    }
+    if (turnEpoch < this.currentEpoch) return;
+
+    const speaking = this.hooks.isSpeaking?.() ?? false;
+    if (!speaking || !label || maxWaitMs <= minPauseMs) return;
+
+    // Extract meaningful keywords (>=3 chars, non-stopword) from the first line of the label
+    const firstLine = label.split("\n")[0] ?? label;
+    const keywords = firstLine
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
+      .slice(0, 4);
+    if (keywords.length === 0) return;
+
+    const captionMatched = () => {
+      if (Date.now() - this.lastCaptionAt > 8000) return false;
+      return keywords.some((kw) => this.recentCaptionBuffer.includes(kw));
+    };
+
+    const deadline = Date.now() + (maxWaitMs - minPauseMs);
+    while (Date.now() < deadline) {
+      if (turnEpoch < this.currentEpoch) return;
+      if (captionMatched()) return;
+      if (!(this.hooks.isSpeaking?.() ?? false)) return;
+      await new Promise((r) => setTimeout(r, 55));
     }
   }
 
@@ -1039,8 +1312,8 @@ export class ActionQueue {
     const dist = existing ? Math.hypot(x - existing.x, y - existing.y) : 120;
     this.engine.animator.moveCursor(peerId, name, kind, color, x, y, label);
     this.engine.markLiveDirty();
-    if (typeof requestAnimationFrame !== "undefined" && dist > 140) {
-      await new Promise((r) => setTimeout(r, Math.min(140, Math.round(dist * 0.22))));
+    if (typeof requestAnimationFrame !== "undefined" && dist > 90) {
+      await new Promise((r) => setTimeout(r, Math.min(100, Math.round(dist * 0.15))));
     }
   }
 
@@ -1049,7 +1322,8 @@ export class ActionQueue {
     turnEpoch: number,
     durationMs: number,
     origin: string,
-    actorPeerId?: string
+    actorPeerId?: string,
+    svgPaths?: Point[][]
   ): Promise<void> {
     return new Promise((resolve) => {
       if (typeof requestAnimationFrame === "undefined") {
@@ -1076,7 +1350,7 @@ export class ActionQueue {
       // Safety net if a background tab throttles rAF to 0 fps so drawChain NEVER stalls
       const safetyTimer = setTimeout(() => {
         safeResolve(!strokeRef?.cancelling);
-      }, Math.max(1800, durationMs + 1500));
+      }, Math.max(2200, durationMs + 1600));
 
       strokeRef = this.engine.animator.addStroke(
         el,
@@ -1085,7 +1359,9 @@ export class ActionQueue {
         () => {
           safeResolve(!strokeRef?.cancelling);
         },
-        actorPeerId
+        actorPeerId,
+        undefined,
+        svgPaths
       );
       this.engine.markLiveDirty();
     });

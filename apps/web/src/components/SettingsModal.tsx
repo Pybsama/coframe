@@ -17,9 +17,13 @@ interface SettingsModalProps {
   onDefaultStyleChange: (s: RenderStyle) => void;
   onEtiquetteChange: (e: AiEtiquette) => void;
   onMarkerSfxChange: (enabled: boolean) => void;
+  devMode?: boolean;
+  onDevModeChange?: (enabled: boolean) => void;
   onExportPng: () => void;
   onExportSvg: () => void;
   onExportMarkdown: () => void;
+  onExportAdr?: () => void;
+  onExportStudySheet?: () => void;
   onExportBundle: () => void;
   onImportBundle: () => void;
   onClearBoard: () => void;
@@ -38,9 +42,13 @@ export function SettingsModal({
   onDefaultStyleChange,
   onEtiquetteChange,
   onMarkerSfxChange,
+  devMode = false,
+  onDevModeChange,
   onExportPng,
   onExportSvg,
   onExportMarkdown,
+  onExportAdr,
+  onExportStudySheet,
   onExportBundle,
   onImportBundle,
   onClearBoard
@@ -127,6 +135,21 @@ export function SettingsModal({
               style={{ width: 16, height: 16, accentColor: "var(--secondary)" }}
             />
           </label>
+          {onDevModeChange && (
+            <label className="provider-row" style={{ gridColumn: "1 / -1", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div>
+                <strong style={{ fontSize: 12.5, display: "block" }}>Developer &amp; MCP Mode</strong>
+                <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>Show Connect Apps / MCP controls and scoped agent token minting</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={devMode}
+                onChange={(e) => onDevModeChange(e.target.checked)}
+                aria-label="Enable Developer and MCP Mode"
+                style={{ width: 16, height: 16, accentColor: "var(--secondary)" }}
+              />
+            </label>
+          )}
         </div>
 
         <div>
@@ -138,10 +161,19 @@ export function SettingsModal({
             <button type="button" className="drawer-cta secondary" onClick={onExportSvg}>
               <FileCode2 size={14} aria-hidden="true" /> Export SVG
             </button>
-            <button type="button" className="drawer-cta secondary" onClick={onExportMarkdown}>
-              <FileText size={14} aria-hidden="true" /> Export Markdown / ADR
+            <button type="button" className="drawer-cta secondary" onClick={onExportAdr ?? onExportMarkdown}>
+              <FileText size={14} aria-hidden="true" /> Export ADR (.md)
             </button>
-            <button type="button" className="drawer-cta secondary" onClick={onExportBundle}>
+            {onExportStudySheet ? (
+              <button type="button" className="drawer-cta secondary" onClick={onExportStudySheet}>
+                <FileText size={14} aria-hidden="true" /> Export Study Sheet (.md)
+              </button>
+            ) : (
+              <button type="button" className="drawer-cta secondary" onClick={onExportMarkdown}>
+                <FileText size={14} aria-hidden="true" /> Export Markdown
+              </button>
+            )}
+            <button type="button" className="drawer-cta secondary" style={{ gridColumn: "1 / -1" }} onClick={onExportBundle}>
               <Download size={14} aria-hidden="true" /> Export .wb Bundle
             </button>
           </div>

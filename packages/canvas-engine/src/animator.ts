@@ -12,6 +12,22 @@ export interface AnimatedStroke {
   fadeOpacity: number;
   actorPeerId?: string;
   perimeter: Point[];
+  /** Optional ordered world-space polylines for progressive SVG sketch reveals */
+  svgPaths?: Point[][];
+  onComplete: () => void;
+}
+
+export interface MoveAnimation {
+  id: string;
+  element: BoardElement;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  startedAt: number;
+  durationMs: number;
+  progress: number; // 0..1
+  actorPeerId?: string;
   onComplete: () => void;
 }
 
@@ -82,6 +98,13 @@ export interface LiveCursor {
   trail?: Array<{ x: number; y: number; at: number }>;
   statusLabel?: string;
   updatedAt: number;
+  /** Optional quadratic Bezier flight state for organic curved hand travel */
+  arcFromX?: number;
+  arcFromY?: number;
+  arcCtrlX?: number;
+  arcCtrlY?: number;
+  arcStartedAt?: number;
+  arcDurationMs?: number;
 }
 
 /**
@@ -94,16 +117,16 @@ export function estimateNaturalDrawDuration(el: Pick<BoardElement, "type" | "w" 
     for (let i = 0; i < el.points.length - 1; i++) {
       length += Math.hypot(el.points[i + 1]!.x - el.points[i]!.x, el.points[i + 1]!.y - el.points[i]!.y);
     }
-    const natural = Math.round(Math.max(280, Math.min(820, 200 + length * 0.62)));
+    const natural = Math.round(Math.max(190, Math.min(540, 140 + length * 0.44)));
     return hintMs ? Math.round((natural + hintMs) * 0.5) : natural;
   }
   if (el.type === "text") {
-    return Math.round(Math.max(240, Math.min(520, 180 + el.w * 0.85)));
+    return Math.round(Math.max(170, Math.min(360, 130 + el.w * 0.6)));
   }
   length = el.type === "ellipse" ? Math.PI * (el.w + el.h) * 0.5 : 2 * (el.w + el.h);
-  const minMs = el.type === "frame" ? 640 : 340;
-  const maxMs = el.type === "frame" ? 1100 : 880;
-  const natural = Math.round(Math.max(minMs, Math.min(maxMs, 240 + length * 0.42)));
+  const minMs = el.type === "frame" ? 440 : 240;
+  const maxMs = el.type === "frame" ? 780 : 620;
+  const natural = Math.round(Math.max(minMs, Math.min(maxMs, 175 + length * 0.3)));
   return hintMs ? Math.round(natural * 0.72 + hintMs * 0.28) : natural;
 }
 
@@ -244,8 +267,113 @@ export function computePolylineTip(points: Point[], progress: number): { partial
   return { partial, tip: partial[partial.length - 1]! };
 }
 
+/**
+ * Slices a sequence of ordered polylines (e.g., extracted SVG illustration paths) to `progress` (0..1)
+ * by total arc length, returning completed paths, the active partial path, and the exact pen tip.
+ */
+export function computeMultiPathTip(
+  paths: Point[][],
+  progress: number
+): { completed: Point[][]; currentPartial: Point[]; tip: Point } {
+  const valid = paths.filter((p) => p.length >= 2);
+  if (valid.length === 0) {
+    return { completed: [], currentPartial: [], tip: { x: 0, y: 0 } };
+  }
+  const clamped = Math.max(0, Math.min(1, progress));
+  const lengths = valid.map((pts) => {
+    let sum = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      sum += Math.hypot(pts[i + 1]!.x - pts[i]!.x, pts[i + 1]!.y - pts[i]!.y);
+    }
+    return Math.max(1, sum);
+  });
+  const total = lengths.reduce((a, b) => a + b, 0);
+  if (clamped >= 1) {
+    const lastPath = valid[valid.length - 1]!;
+    return { completed: valid, currentPartial: [], tip: lastPath[lastPath.length - 1]! };
+  }
+  const target = total * clamped;
+  const completed: Point[][] = [];
+  let acc = 0;
+  for (let i = 0; i < valid.length; i++) {
+    const len = lengths[i]!;
+    if (acc + len >= target) {
+      const localT = len > 0 ? (target - acc) / len : 1;
+      const { partial, tip } = computePolylineTip(valid[i]!, localT);
+      return { completed, currentPartial: partial, tip };
+    }
+    completed.push(valid[i]!);
+    acc += len;
+  }
+  const lastPath = valid[valid.length - 1]!;
+  return { completed, currentPartial: [], tip: lastPath[lastPath.length - 1]! };
+}
+
+/**
+ * Estimates the moving pen tip while writing text inside an element during the text-reveal phase,
+ * sweeping left-to-right across lines with a subtle natural handwriting vertical oscillation.
+ */
+export function computeWritingTip(el: BoardElement, textT: number): Point {
+  const t = Math.max(0, Math.min(1, textT));
+  const text = (el.text ?? "").trim();
+  const wobble = Math.sin(t * Math.PI * 16 + el.seed * 0.3) * 2.1;
+
+  if (el.type === "frame") {
+    const span = Math.min(Math.max(48, text.length * 7.5), Math.max(48, el.w - 28));
+    return { x: el.x + 14 + span * t, y: el.y + 18 + wobble * 0.6 };
+  }
+
+  if (el.type === "math") {
+    const padX = Math.max(18, el.w * 0.14);
+    const span = Math.max(24, el.w - padX * 2);
+    return { x: el.x + padX + span * t, y: el.y + el.h * 0.5 + 6 + wobble };
+  }
+
+  if (el.type === "code_block") {
+    const rawLines = text.split(/\r?\n/).filter(Boolean);
+    const lineCount = Math.max(1, Math.min(rawLines.length, Math.max(1, Math.floor((el.h - 44) / 19))));
+    const scaled = t * lineCount;
+    const lineIdx = Math.min(lineCount - 1, Math.floor(scaled));
+    const lineT = Math.min(1, scaled - lineIdx);
+    const lineLen = (rawLines[lineIdx]?.length ?? 16) * 7.4;
+    const maxLineW = Math.max(24, el.w - 28);
+    return {
+      x: el.x + 14 + Math.min(maxLineW, lineLen) * lineT,
+      y: el.y + 40 + lineIdx * 19 + wobble * 0.5
+    };
+  }
+
+  if (el.type === "text") {
+    const lines = Math.max(1, Math.min(4, Math.ceil((text.length * (el.fontSize * 0.54)) / Math.max(60, el.w - 8))));
+    const scaled = t * lines;
+    const lineIdx = Math.min(lines - 1, Math.floor(scaled));
+    const lineT = Math.min(1, scaled - lineIdx);
+    const lineH = el.fontSize * 1.3;
+    const startY = el.y + Math.max(el.fontSize * 0.7, (el.h - lines * lineH) / 2 + lineH * 0.5);
+    return {
+      x: el.x + 4 + Math.max(20, el.w - 8) * lineT,
+      y: startY + lineIdx * lineH + wobble
+    };
+  }
+
+  // Cards, stickies, diamonds, ellipses, tables
+  const innerW = Math.max(28, el.w - 28);
+  const estLines = Math.max(1, Math.min(4, Math.ceil((text.length * 7.5) / innerW)));
+  const scaled = t * estLines;
+  const lineIdx = Math.min(estLines - 1, Math.floor(scaled));
+  const lineT = Math.min(1, scaled - lineIdx);
+  const lineH = Math.min(20, Math.max(14, (el.h - 24) / Math.max(1, estLines)));
+  const blockH = estLines * lineH;
+  const topY = el.y + Math.max(18, (el.h - blockH) / 2 + lineH * 0.55);
+  return {
+    x: el.x + 14 + innerW * 0.88 * lineT,
+    y: topY + lineIdx * lineH + wobble
+  };
+}
+
 export class AnimationController {
   readonly strokes: AnimatedStroke[] = [];
+  readonly moves: MoveAnimation[] = [];
   readonly lasers: LaserTrail[] = [];
   readonly rings: HighlightRing[] = [];
   readonly emphasisMarks: EmphasisMark[] = [];
@@ -261,7 +389,8 @@ export class AnimationController {
     durationMs: number,
     onComplete: () => void,
     actorPeerId?: string,
-    now = performance.now()
+    now = performance.now(),
+    svgPaths?: Point[][]
   ): AnimatedStroke {
     const perimeter = computePerimeterPolyline(element);
     const stroke: AnimatedStroke = {
@@ -275,10 +404,47 @@ export class AnimationController {
       fadeOpacity: 1,
       actorPeerId,
       perimeter,
+      svgPaths: svgPaths && svgPaths.length > 0 ? svgPaths : undefined,
       onComplete
     };
     this.strokes.push(stroke);
     return stroke;
+  }
+
+  addMove(
+    element: BoardElement,
+    toX: number,
+    toY: number,
+    durationMs: number,
+    onComplete: () => void,
+    actorPeerId?: string,
+    now = performance.now()
+  ): MoveAnimation {
+    // Replace any existing in-flight move for the same element
+    const existingIdx = this.moves.findIndex((m) => m.id === element.id);
+    if (existingIdx !== -1) {
+      const old = this.moves.splice(existingIdx, 1)[0]!;
+      old.onComplete();
+    }
+    const move: MoveAnimation = {
+      id: element.id,
+      element,
+      fromX: element.x,
+      fromY: element.y,
+      toX,
+      toY,
+      startedAt: now,
+      durationMs: Math.max(180, durationMs),
+      progress: 0,
+      actorPeerId,
+      onComplete
+    };
+    this.moves.push(move);
+    return move;
+  }
+
+  isElementMoving(id: string): boolean {
+    return this.moves.some((m) => m.id === id);
   }
 
   addLaser(points: Point[], color: string, durationMs = 1600, now = performance.now()): void {
@@ -403,6 +569,32 @@ export class AnimationController {
   ): void {
     const existing = this.cursors.get(peerId);
     if (existing) {
+      const dist = Math.hypot(targetX - existing.x, targetY - existing.y);
+      // Use a natural curved wrist arc for longer pen-up travels instead of a robotic straight line
+      if (!existing.penDown && dist > 75) {
+        const midX = (existing.x + targetX) * 0.5;
+        const midY = (existing.y + targetY) * 0.5;
+        const dx = targetX - existing.x;
+        const dy = targetY - existing.y;
+        const perpLen = Math.max(1, Math.hypot(dx, dy));
+        // Gentle bow perpendicular to travel (bias slightly upward like a human wrist lift)
+        const bow = Math.min(54, dist * 0.16);
+        let nx = -dy / perpLen;
+        let ny = dx / perpLen;
+        if (ny > 0.25) {
+          nx = -nx;
+          ny = -ny;
+        }
+        existing.arcFromX = existing.x;
+        existing.arcFromY = existing.y;
+        existing.arcCtrlX = midX + nx * bow;
+        existing.arcCtrlY = midY + ny * bow;
+        existing.arcStartedAt = typeof performance !== "undefined" ? performance.now() : now;
+        existing.arcDurationMs = Math.round(Math.min(340, Math.max(140, dist * 0.42)));
+      } else if (dist <= 75) {
+        existing.arcStartedAt = undefined;
+        existing.arcDurationMs = undefined;
+      }
       existing.targetX = targetX;
       existing.targetY = targetY;
       existing.statusLabel = statusLabel;
@@ -455,7 +647,15 @@ export class AnimationController {
     }
     for (const c of this.cursors.values()) {
       c.penDown = false;
-      if (c.statusLabel === "Drawing" || c.statusLabel === "Connecting") {
+      c.arcStartedAt = undefined;
+      c.arcDurationMs = undefined;
+      if (
+        c.statusLabel === "Drawing" ||
+        c.statusLabel === "Connecting" ||
+        c.statusLabel === "Writing" ||
+        c.statusLabel === "Sketching" ||
+        c.statusLabel === "Moving"
+      ) {
         c.statusLabel = undefined;
       }
     }
@@ -464,6 +664,7 @@ export class AnimationController {
   hasActiveAnimations(): boolean {
     return (
       this.strokes.length > 0 ||
+      this.moves.length > 0 ||
       this.lasers.length > 0 ||
       this.rings.length > 0 ||
       this.emphasisMarks.length > 0 ||
@@ -484,6 +685,7 @@ export class AnimationController {
 
   private hasMovingCursor(): boolean {
     for (const c of this.cursors.values()) {
+      if (c.arcStartedAt !== undefined) return true;
       if (Math.hypot(c.targetX - c.x, c.targetY - c.y) > 0.5) return true;
     }
     return false;
@@ -494,7 +696,7 @@ export class AnimationController {
     let maxSpeed = 0;
     let anyPenDown = false;
 
-    // Advance strokes and lock pen cursor directly to active stroke tip!
+    // Advance strokes and lock pen cursor directly to active stroke tip or writing tip!
     for (let i = this.strokes.length - 1; i >= 0; i--) {
       const s = this.strokes[i]!;
       if (s.cancelling) {
@@ -512,34 +714,80 @@ export class AnimationController {
       const raw = (now - s.startedAt) / s.durationMs;
       s.progress = Math.min(1, raw);
 
-      if (s.actorPeerId && s.perimeter.length >= 2) {
-        const isLineLike = s.element.type === "arrow" || s.element.type === "line" || s.element.type === "freehand";
-        const outlineT = isLineLike ? easeOutCubic(Math.min(1, s.progress / 0.88)) : easeInOutCubic(Math.min(1, s.progress / 0.68));
-        const { tip } = computePolylineTip(s.perimeter, outlineT);
+      if (s.actorPeerId && (s.perimeter.length >= 2 || (s.svgPaths && s.svgPaths.length > 0))) {
         const cur = this.cursors.get(s.actorPeerId);
         if (cur) {
           activeDrawingPeers.add(s.actorPeerId);
-          cur.penDown = s.progress < (isLineLike ? 0.9 : 0.7);
-          cur.statusLabel = isLineLike ? "Connecting" : "Drawing";
-          if (cur.penDown) {
+          cur.arcStartedAt = undefined;
+          cur.arcDurationMs = undefined;
+
+          const isSvgSketch = Boolean(s.svgPaths && s.svgPaths.length > 0);
+          const isLineLike = s.element.type === "arrow" || s.element.type === "line" || s.element.type === "freehand";
+          const isTextOnly = s.element.type === "text";
+          const hasText = Boolean(s.element.text && s.element.text.trim().length > 0);
+
+          let tip: Point | null = null;
+          let followAlpha = 0.72;
+
+          if (isSvgSketch) {
+            const sketchT = easeInOutCubic(Math.min(1, s.progress / 0.86));
+            cur.penDown = s.progress < 0.88;
+            cur.statusLabel = "Sketching";
+            if (cur.penDown) {
+              tip = computeMultiPathTip(s.svgPaths!, sketchT).tip;
+              followAlpha = 0.78;
+            }
+          } else if (isLineLike) {
+            const outlineT = easeOutCubic(Math.min(1, s.progress / 0.88));
+            cur.penDown = s.progress < 0.9;
+            cur.statusLabel = "Connecting";
+            if (cur.penDown) {
+              tip = computePolylineTip(s.perimeter, outlineT).tip;
+            }
+          } else if (isTextOnly) {
+            const textT = easeOutCubic(Math.min(1, s.progress / 0.92));
+            cur.penDown = s.progress < 0.92;
+            cur.statusLabel = "Writing";
+            if (cur.penDown) {
+              tip = computeWritingTip(s.element, textT);
+              followAlpha = 0.62;
+            }
+          } else if (s.progress < 0.66) {
+            // Outline drawing phase
+            const outlineT = easeInOutCubic(Math.min(1, s.progress / 0.66));
+            cur.penDown = true;
+            cur.statusLabel = "Drawing";
+            tip = computePolylineTip(s.perimeter, outlineT).tip;
+          } else if (hasText && s.progress < 0.94) {
+            // Writing phase: cursor sweeps inside the shape across the label lines!
+            const textT = Math.max(0, Math.min(1, (s.progress - 0.62) / 0.32));
+            cur.penDown = true;
+            cur.statusLabel = "Writing";
+            tip = computeWritingTip(s.element, textT);
+            followAlpha = 0.56;
+          } else {
+            cur.penDown = false;
+            cur.statusLabel = hasText ? "Writing" : "Drawing";
+          }
+
+          if (cur.penDown && tip) {
             anyPenDown = true;
             cur.activity = "drawing";
             const prevX = cur.x;
             const prevY = cur.y;
             cur.targetX = tip.x;
             cur.targetY = tip.y;
-            // Tight responsive follow while actually drawing ink
-            cur.x += (tip.x - cur.x) * 0.72;
-            cur.y += (tip.y - cur.y) * 0.72;
+            cur.x += (tip.x - cur.x) * followAlpha;
+            cur.y += (tip.y - cur.y) * followAlpha;
             const stepDist = Math.hypot(cur.x - prevX, cur.y - prevY);
             maxSpeed = Math.max(maxSpeed, (stepDist / Math.max(1, dtMs)) * 1000);
             if (!cur.trail) cur.trail = [];
             cur.trail.push({ x: cur.x, y: cur.y, at: now });
             if (cur.trail.length > 18) cur.trail.shift();
           } else {
-            // Gently glide clear of text while fill & label settle
-            cur.targetX = s.element.x + s.element.w + 16;
-            cur.targetY = s.element.y + s.element.h + 12;
+            // Gently glide clear of text while final ink settles
+            cur.targetX = s.element.x + s.element.w + 14;
+            cur.targetY = s.element.y + s.element.h + 10;
           }
         }
       }
@@ -551,6 +799,38 @@ export class AnimationController {
           s.settled = true;
           s.onComplete();
         }
+      }
+    }
+
+    // Advance smooth element moves (zero-teleport AI drags)
+    for (let i = this.moves.length - 1; i >= 0; i--) {
+      const m = this.moves[i]!;
+      const raw = (now - m.startedAt) / m.durationMs;
+      m.progress = Math.min(1, raw);
+      const eased = easeInOutCubic(m.progress);
+      const curX = m.fromX + (m.toX - m.fromX) * eased;
+      const curY = m.fromY + (m.toY - m.fromY) * eased;
+
+      if (m.actorPeerId) {
+        const cur = this.cursors.get(m.actorPeerId);
+        if (cur) {
+          activeDrawingPeers.add(m.actorPeerId);
+          cur.arcStartedAt = undefined;
+          cur.arcDurationMs = undefined;
+          cur.penDown = false;
+          cur.activity = "drawing";
+          cur.statusLabel = "Moving";
+          cur.targetX = curX + m.element.w * 0.5;
+          cur.targetY = curY + Math.min(22, m.element.h * 0.25);
+          cur.x += (cur.targetX - cur.x) * 0.65;
+          cur.y += (cur.targetY - cur.y) * 0.65;
+        }
+      }
+
+      if (raw >= 1) {
+        m.progress = 1;
+        this.moves.splice(i, 1);
+        m.onComplete();
       }
     }
 
@@ -586,7 +866,7 @@ export class AnimationController {
       this.spotlight = null;
     }
 
-    // Glide non-drawing cursors smoothly with organic deceleration & trim ink trails
+    // Glide non-drawing cursors smoothly with curved Bezier arcs, organic deceleration & thinking drift
     const factor = 1 - Math.exp(-dtMs / 68);
     for (const c of this.cursors.values()) {
       if (c.trail && c.trail.length > 0) {
@@ -594,8 +874,33 @@ export class AnimationController {
       }
       if (!activeDrawingPeers.has(c.peerId)) {
         c.penDown = false;
-        c.x += (c.targetX - c.x) * factor;
-        c.y += (c.targetY - c.y) * factor;
+        if (
+          c.arcStartedAt !== undefined &&
+          c.arcDurationMs !== undefined &&
+          c.arcFromX !== undefined &&
+          c.arcFromY !== undefined &&
+          c.arcCtrlX !== undefined &&
+          c.arcCtrlY !== undefined
+        ) {
+          const arcRaw = (now - c.arcStartedAt) / c.arcDurationMs;
+          if (arcRaw >= 1) {
+            c.x = c.targetX;
+            c.y = c.targetY;
+            c.arcStartedAt = undefined;
+            c.arcDurationMs = undefined;
+          } else {
+            const t = easeInOutCubic(Math.max(0, arcRaw));
+            const inv = 1 - t;
+            c.x = inv * inv * c.arcFromX + 2 * inv * t * c.arcCtrlX + t * t * c.targetX;
+            c.y = inv * inv * c.arcFromY + 2 * inv * t * c.arcCtrlY + t * t * c.targetY;
+          }
+        } else {
+          // Subtle living hover drift while AI is thinking
+          const driftX = c.activity === "thinking" ? Math.sin(now * 0.0022) * 3.5 : 0;
+          const driftY = c.activity === "thinking" ? Math.cos(now * 0.0031) * 2.4 : 0;
+          c.x += (c.targetX + driftX - c.x) * factor;
+          c.y += (c.targetY + driftY - c.y) * factor;
+        }
       } else if (!c.penDown) {
         c.x += (c.targetX - c.x) * factor;
         c.y += (c.targetY - c.y) * factor;

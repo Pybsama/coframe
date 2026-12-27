@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { AnimationController, computePerimeterPolyline, computePolylineTip, estimateNaturalDrawDuration } from "./animator.js";
-import { exportPortableBundle, exportToMarkdown, exportToMermaid, importPortableBundle, parseMermaidToActions } from "./exporters.js";
+import {
+  AnimationController,
+  computeMultiPathTip,
+  computePerimeterPolyline,
+  computePolylineTip,
+  computeWritingTip,
+  estimateNaturalDrawDuration
+} from "./animator.js";
+import { exportBoardAsAdr, exportBoardAsStudySheet, exportPortableBundle, exportToMarkdown, exportToMermaid, importPortableBundle, parseMermaidToActions } from "./exporters.js";
 import { resolveAccentColor, resolveElementColors } from "./renderer.js";
 import { exportElementsAsSvg } from "./snapshot.js";
 import { seedSampleRaftBoard } from "./seed-raft.js";
@@ -305,5 +312,92 @@ describe("@coframe/canvas-engine", () => {
 
     store.destroy();
     store2.destroy();
+  });
+
+  it("tracks multi-path SVG tips, writing-phase cursor sweep, and smooth MoveAnimation glides", () => {
+    const multi = computeMultiPathTip(
+      [
+        [{ x: 0, y: 0 }, { x: 100, y: 0 }],
+        [{ x: 0, y: 50 }, { x: 100, y: 50 }]
+      ],
+      0.75
+    );
+    expect(multi.completed.length).toBe(1);
+    expect(Math.round(multi.tip.x)).toBe(50);
+    expect(Math.round(multi.tip.y)).toBe(50);
+
+    const anim = new AnimationController();
+    const el = {
+      id: "card_1",
+      type: "rect" as const,
+      x: 100,
+      y: 100,
+      w: 200,
+      h: 90,
+      rotation: 0,
+      zIndex: 1,
+      layer: "committed" as const,
+      style: "crisp" as const,
+      seed: 7,
+      strokeColor: "#00696D",
+      fillColor: "#FFFFFF",
+      strokeWidth: 2,
+      strokeDash: "solid" as const,
+      opacity: 1,
+      locked: false,
+      tags: [],
+      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" },
+      text: "Load Balancer",
+      fontSize: 15,
+      textAlign: "left" as const,
+      startArrow: "none" as const,
+      endArrow: "arrow" as const,
+      createdAt: 0,
+      updatedAt: 0
+    };
+
+    const writeStart = computeWritingTip(el, 0.1);
+    const writeEnd = computeWritingTip(el, 0.9);
+    expect(writeEnd.x).toBeGreaterThan(writeStart.x);
+    expect(writeStart.y).toBeGreaterThan(el.y);
+    expect(writeStart.y).toBeLessThan(el.y + el.h);
+
+    anim.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", 100, 100, "Drawing", 0);
+    anim.addStroke(el, 1, 500, () => undefined, "coframe-ai", 0);
+    // At 78% progress -> writing phase inside the card!
+    anim.tick(390, 16);
+    const cur = anim.cursors.get("coframe-ai")!;
+    expect(cur.penDown).toBe(true);
+    expect(cur.statusLabel).toBe("Writing");
+    expect(cur.targetX).toBeGreaterThan(el.x);
+    expect(cur.targetX).toBeLessThan(el.x + el.w);
+
+    // Smooth MoveAnimation completes and hides element while in flight
+    let moved = 0;
+    anim.addMove(el, 400, 260, 300, () => { moved++; }, "coframe-ai", 1000);
+    expect(anim.isElementMoving("card_1")).toBe(true);
+    anim.tick(1150, 16);
+    expect(anim.isElementMoving("card_1")).toBe(true);
+    expect(anim.cursors.get("coframe-ai")?.statusLabel).toBe("Moving");
+    anim.tick(1350, 16);
+    expect(anim.isElementMoving("card_1")).toBe(false);
+    expect(moved).toBe(1);
+  });
+
+  it("exports structured ADR and Student Study Sheet markdown from board elements and memory", () => {
+    const store = new BoardStore("test-adr-study", false);
+    seedSampleRaftBoard(store);
+    const adr = exportBoardAsAdr(store);
+    expect(adr).toContain("# ADR:");
+    expect(adr).toContain("## Context & Architecture");
+    expect(adr).toContain("## Components & Responsibilities");
+    expect(adr).toContain("## Decisions");
+    expect(adr).toContain("```mermaid");
+
+    const study = exportBoardAsStudySheet(store);
+    expect(study).toContain("# Study Sheet:");
+    expect(study).toContain("## Visual Concept Map");
+    expect(study).toContain("## Core Ideas");
+    store.destroy();
   });
 });

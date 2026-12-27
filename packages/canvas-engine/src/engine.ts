@@ -1153,7 +1153,12 @@ export class CanvasEngine {
     this.liveDirty = true;
   };
 
-  private recomputeConnectedArrows(movedIds: Set<string>): void {
+  public markStaticDirty(): void {
+    this.staticDirty = true;
+    this.liveDirty = true;
+  }
+
+  public recomputeConnectedArrowsFor(movedIds: Set<string>, origin = HUMAN_ORIGIN): void {
     for (const el of this.store.getElements()) {
       if ((el.type === "arrow" || el.type === "line") && el.from && el.to) {
         if (movedIds.has(el.from.elementId) || movedIds.has(el.to.elementId)) {
@@ -1165,12 +1170,16 @@ export class CanvasEngine {
             this.store.updateElement(
               el.id,
               { points: pts, x: bbox[0], y: bbox[1], w: Math.max(8, bbox[2] - bbox[0]), h: Math.max(8, bbox[3] - bbox[1]) },
-              HUMAN_ORIGIN
+              origin
             );
           }
         }
       }
     }
+  }
+
+  private recomputeConnectedArrows(movedIds: Set<string>): void {
+    this.recomputeConnectedArrowsFor(movedIds, HUMAN_ORIGIN);
   }
 
   private onContextMenu = (e: MouseEvent): void => {
@@ -1445,6 +1454,7 @@ export class CanvasEngine {
         const all = this.store.getElements();
         for (const el of all) {
           if (!visibleIds.has(el.id)) continue;
+          if (this.animator.isElementMoving(el.id)) continue;
           drawElement(ctx, el, meta.theme, 1, 1);
         }
         ctx.restore();
@@ -1487,7 +1497,8 @@ export class CanvasEngine {
           this.animator.edgeWalks,
           this.animator.spotlight,
           spotlightEls,
-          this.getViewportWorldRect()
+          this.getViewportWorldRect(),
+          this.animator.moves
         );
         ctx.restore();
       }

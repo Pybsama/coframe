@@ -9,9 +9,11 @@ import {
   buildSourcesSummary,
   bytesToBase64,
   diffSceneGraphs,
+  extractSvgStrokePolylines,
   hasSceneDiffChanges,
   isLeadingSilentChunk,
   mapToolCallToAction,
+  orderDiagramElementsForStory,
   sanitizeSvgIllustration,
   searchSources,
   type SourceItem
@@ -309,5 +311,38 @@ describe("@coframe/ai-core", () => {
 
     expect(mapToolCallToAction("board_tidy", { direction: "TB" })).toEqual({ type: "board.tidy", direction: "TB" });
     expect(MODE_SYSTEM_PROMPTS.explorer).toContain("quiz_blank");
+  });
+
+  it("extracts ordered world-space polylines from SVG illustrations and orders diagrams in causal story order", () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <rect x="0" y="0" width="200" height="100" fill="#ffffff" />
+      <circle cx="50" cy="50" r="20" stroke="#00696d" fill="none" />
+      <path d="M 80 50 Q 110 20 140 50 L 170 50" stroke="#00696d" fill="none" />
+      <line x1="20" y1="80" x2="180" y2="80" stroke="#1b1c1a" />
+    </svg>`;
+    const paths = extractSvgStrokePolylines(svg, 400, 200, 100, 50);
+    // Skips full-bleed background rect, keeps circle + path + line
+    expect(paths.length).toBe(3);
+    // Line (20,80)->(180,80) in 200x100 viewBox maps to (140,210)->(460,210) at world (100,50) size 400x200
+    const linePath = paths[2]!;
+    expect(linePath[0]).toEqual({ x: 140, y: 210 });
+    expect(linePath[1]).toEqual({ x: 460, y: 210 });
+
+    const stub = (id: string, type: "text" | "rect" | "arrow" | "frame") => ({ id, type } as any);
+    const ordered = orderDiagramElementsForStory({
+      titleEl: stub("title", "text"),
+      nodeOrder: ["a", "b", "c"],
+      nodeElByLocalId: new Map([
+        ["a", stub("n_a", "rect")],
+        ["b", stub("n_b", "rect")],
+        ["c", stub("n_c", "rect")]
+      ]),
+      edges: [
+        { el: stub("e_ab", "arrow"), fromLocalId: "a", toLocalId: "b" },
+        { el: stub("e_bc", "arrow"), fromLocalId: "b", toLocalId: "c" }
+      ],
+      frameEls: [stub("fr_1", "frame")]
+    });
+    expect(ordered.map((e) => e.id)).toEqual(["title", "n_a", "n_b", "e_ab", "n_c", "e_bc", "fr_1"]);
   });
 });

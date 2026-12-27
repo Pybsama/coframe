@@ -22,21 +22,34 @@
   <img alt="Coframe social preview card" src="./apps/web/public/og-image.png" width="760" />
 </p>
 
-Coframe lets teams, developers, students, and curious kids think visually out loud. Speak or type — Coframe answers with **both live voice and full scrollable captions**, draws crisp diagrams step-by-step with a **progressive pen-stroke cursor**, highlights and annotates your own sketches, and never overwrites locked human work.
+Most AI tools dump walls of text or pop static boxes onto a screen. **Coframe** puts an AI teammate right at an infinite whiteboard with a marker in hand: talk live or type, drop any PDF, notes, or code onto the canvas, and watch it **draw in causal story order while explaining simultaneously** — tracing every outline, writing every label, sketching SVGs stroke-by-stroke, circling bottlenecks in red pen, and never overwriting your locked human sketches.
 
 ---
 
-## Highlights
+## Try It in 5 Seconds (Zero API Key)
 
-- **Built for Teams, Students, Devs & Kids:** Switch between **Tutor**, **Architect**, **Facilitator**, **Co-Thinker**, and **Kids Explorer** modes (with warm analogies and interactive `"YOUR TURN · DOUBLE-CLICK"` quiz cards).
-- **Rich Templates & Instant Diagrams:** Start from **Project Launch Roadmap**, **Team Workshop**, **System Design**, **Raft Consensus Study**, **Water Cycle Adventure**, **How Plants Make Food**, or **Fractions Pizza Party**. AI builds full `flowchart`, `architecture`, `pipeline`, `hierarchy`, `sequence`, `mindmap`, `timeline`, `comparison`, **`cycle`**, and **`kanban`** diagrams with evenly spread connector ports.
-- **Real-Time Live Voice + Text:** Native streaming sessions via **Gemini Live 1** (`gemini-live-1`, default `Fola`), **Gemini Live Duplex 1** (`gemini-live-duplex-1`), **OpenAI Realtime 2.1 / Mini**, or any **open-source/local STT + LLM + TTS pipeline** (Ollama, llama.cpp, vLLM, Groq, OpenRouter, Whisper, Kokoro-82M, Piper).
-- **4-Layer HiDPI Canvas2D Engine:** `rbush` spatial culling, dirty-flagged idle rendering, Sketchy (`roughjs`) & Crisp styles, `perfect-freehand` ink, **markdown `table`s**, **formatted `math` cards**, **syntax-highlighted `code_block`s**, **pinned element comments**, magnetic snap guides, align/distribute/group (`Ctrl+G`), cross-tab copy/paste, **Command Palette (`Ctrl+K`)**, interactive **Minimap**, **Auto-Tidy LR/TB** (`Ctrl+Shift+L`), and bidirectional **Sunlit Vellum / Dark / Paper / Blueprint** themes.
-- **Talk-While-Drawing + Web Search + Reference Sources:** Non-blocking interleaved `ActionQueue`, built-in **free Web Search** (plus optional Tavily / Brave / Exa / Serper keys), and a **Sources** tab supporting PDF (including UTF-16BE), DOCX, Markdown, CSV, JSON, code, images, and SSRF-safe fetched URLs.
-- **Read-Along Captions & Undo AI:** Click any linked caption to pan and spotlight the exact elements drawn during that sentence, and roll back the last AI turn in one click.
-- **Zero-Install Web, Multiplayer & MCP `2026-07-28`:** Runs directly in the browser with `y-indexeddb` offline persistence — or connects to a single-port **Hocuspocus Yjs (`/collab`)** + Hono server with live collaborator cursors, Share links, SHA-256 hashed RBAC tokens, and Streamable HTTP `/mcp` / `coframe-mcp` stdio CLI.
-- **Exports & Interop:** Export **2× PNG** (full board or selection), **theme-aware rich SVG**, **Printable PDF Study/Plan Sheet**, **Markdown/ADR + Mermaid**, and portable **`.wb` bundles (including Sources)** — plus import **`.wb`** and **`.excalidraw`** files.
-- **Native Desktop Scaffold:** Tauri v2 wrapper in [`apps/desktop`](./apps/desktop) with custom icons, local runtime probing, and file bridge commands.
+Open Coframe and click **Watch Live Demo** on the Dashboard (or on any blank canvas) to watch a real choreographed walkthrough run directly through the live `ActionQueue` — naive architecture → red-pen bottleneck → draft Redis cache proposal → stroke-by-stroke SVG latency chart — with **zero API key required**.
+
+---
+
+## Why Coframe?
+
+### Human-Like Visual Thinking (Zero Spawning, Zero Snaps)
+- **Simultaneous Draw & Explain (Voice + Text Parity):** Low-latency `minimal` thinking defaults, non-blocking voice tool execution, and instant geometry reservation so the AI explains *while* the pen draws on the board — no dead air and no stopping early after *"Let me explain…"*
+- **Causal Story-Order Drawing:** Diagrams animate the way a real teacher or staff engineer draws — title first, then root node → connecting arrow → next node, wrapping completed clusters in frames last — with perimeter tracing, writing-phase cursor sweep, and smooth `MoveAnimation` glides instead of teleporting.
+- **Stroke-by-Stroke SVG Illustrations:** Charts, physics/biology diagrams, Venn diagrams, and visual sketches are sanitized and drawn live polyline-by-polyline rather than fading in as static images.
+- **Read-Along Captions & Undo AI:** Click any linked caption to pan and spotlight the exact elements drawn during that sentence, or roll back the last AI turn in one click without touching your own work.
+
+### Built for Students & Teams
+- **Workspace Lenses (`Study` / `Design` / `All`):** Clean top-bar lens switcher that adapts quick actions and teammate defaults without clutter. Power-user MCP & agent token plumbing stays neatly tucked behind **Developer & MCP Mode** in Settings.
+- **Drop-Anything Front Door:** Drag and drop a PDF, Markdown chapter, notes, code file, or image directly onto the canvas — Coframe ingests it into board sources and pops a 1-click banner: **Teach me visually** or **Critique this**.
+- **Point & Ask Deixis Pill:** Select any element(s) on the canvas to pop a floating pill right above your selection with **Explain**, **Quiz me** (Study) / **Critique** (Design), and an inline **Ask…** input.
+- **1-Click Handoff Exports & Forkable Links:** Export a structured **Student Study Sheet (`.md`)**, **Architecture Decision Record (`ADR .md`)**, **2× PNG**, **theme-aware SVG**, **Printable PDF**, or portable **`.wb` bundle (with Sources)** — or copy a **Forkable Link (`?fork=1`)** so teammates or classmates can preview and clone your board in one click.
+
+### Flexible AI, Multiplayer & Open Ecosystem
+- **Bring Your Own Model (Cloud or 100% Local):** Native live streaming with **Gemini Live 1** (`gemini-live-1`), **Gemini Live Duplex 1**, **OpenAI Realtime 2.1 / Mini**, or any **OpenAI-compatible local/cloud stack** (Ollama, llama.cpp, vLLM, Groq, OpenRouter + Whisper / Kokoro-82M / Piper).
+- **4-Layer HiDPI Canvas2D Engine:** `rbush` spatial culling, dirty-flagged idle rendering, Sketchy (`roughjs`) & Crisp styles, `perfect-freehand` ink, **markdown `table`s**, **formatted `math` cards**, **syntax-highlighted `code_block`s**, **pinned element comments**, magnetic snap guides, align/distribute/group (`Ctrl+G`), **Command Palette (`Ctrl+K`)**, interactive **Minimap**, **Auto-Tidy LR/TB** (`Ctrl+Shift+L`), `.excalidraw` import, and 4 bidirectional themes (**Sunlit Vellum**, **Dark**, **Paper**, **Blueprint**).
+- **Zero-Install Web, Real-Time Multiplayer & MCP `2026-07-28`:** Runs offline in the browser with `y-indexeddb` — or self-host the single-port **Hocuspocus Yjs (`/collab`)** + Hono server with live collaborator cursors, SHA-256 hashed RBAC tokens, and Streamable HTTP `/mcp` + `coframe-mcp` stdio CLI.
 
 ---
 
@@ -45,7 +58,7 @@ Coframe lets teams, developers, students, and curious kids think visually out lo
 Coframe works in **two deployment modes**:
 
 ### Option A — Hosted Zero-Install Static Website (Vercel / Cloudflare Pages / Netlify)
-Users open your website and immediately draw, use templates, save boards offline in IndexedDB, import/export `.wb` & `.excalidraw`, and connect their own BYOK API keys directly from the browser — **no local install required**.
+Users open your website and immediately draw, run the zero-key live demo, drop files, save boards offline in IndexedDB, import/export `.wb` & `.excalidraw`, and connect their own BYOK API keys directly from the browser — **no local install required**.
 
 - **Build command:** `pnpm build`
 - **Publish directory:** `apps/web/dist`
@@ -75,9 +88,9 @@ For public or shared deployments, set `COFRAME_REQUIRE_AUTH=true` and `COFRAME_A
 ```mermaid
 flowchart LR
   subgraph Client["Web PWA & Desktop (@coframe/web + @coframe/desktop)"]
-    UI["Coframe Studio UI\n(Dashboard · Palette · Minimap · Sources)"]
-    CE["@coframe/canvas-engine\n(Canvas2D · Yjs · Rich Elements)"]
-    AQ["@coframe/ai-core\n(ActionQueue · Audio · Sources)"]
+    UI["Coframe Studio UI\n(Lens · Point & Ask · Drop Front Door · Demo)"]
+    CE["@coframe/canvas-engine\n(Canvas2D · Yjs · Animator · Exporters)"]
+    AQ["@coframe/ai-core\n(Causal ActionQueue · Audio · Sources)"]
     PR["@coframe/providers\n(Gemini Live · OpenAI · Modular)"]
   end
 
@@ -102,15 +115,15 @@ flowchart LR
 | :--- | :--- |
 | `@coframe/schema` | Zod contracts for elements, comments, templates, authorship, RBAC, Action Protocol v1, scene graphs |
 | `@coframe/layout-engine` | Relative placement, spiral collision avoidance, port spreading, LR/TB Auto-Tidy, 10 diagram layouts |
-| `@coframe/canvas-engine` | 4-layer Canvas2D engine, `roughjs` + `perfect-freehand`, table/math/code renderers, SVG/PNG/PDF/`.wb` exporters, Excalidraw importer |
-| `@coframe/ai-core` | Non-blocking interleaved `ActionQueue`, scene differ, tool declarations, Sources indexing/PDF extraction, WebAudio PCM scheduler |
+| `@coframe/canvas-engine` | 4-layer Canvas2D engine, perimeter + writing-phase animator, `MoveAnimation`, SVG/PNG/PDF/ADR/Study Sheet/`.wb` exporters, Excalidraw importer |
+| `@coframe/ai-core` | Causal story-order `ActionQueue`, SVG stroke sanitizer, board-first perception prompts, Sources PDF/file extraction, WebAudio PCM scheduler |
 | `@coframe/providers` | `GeminiLiveSession`, `OpenAIRealtimeSession`, `ModularPipelineSession`, `<wb-action>` stream parser |
 | `@coframe/mode-packs` | `Tutor`, `Architect`, `Facilitator`, `Co-Thinker`, and `Kids Explorer` modes + 8 starter templates |
 | `@coframe/platform` | `PlatformBridge` abstraction for Web storage/files vs. Desktop OS integration |
 | `@coframe/mcp-server` | Stateless MCP `2026-07-28` JSON-RPC 2.0 handler + `coframe-mcp` stdio CLI |
 | `@coframe/agent-sdk` | Lightweight TypeScript client SDK for external agents |
 | `apps/server` | Single-port Hono API + Hocuspocus Yjs WS (`/collab`), auth, SSRF guards, hashed tokens, `/mcp`, OpenAPI |
-| `apps/web` | Zero-install PWA React 19 + Vite flagship web app |
+| `apps/web` | Zero-install PWA React 19 + Vite flagship studio app |
 | `apps/desktop` | Tauri v2 desktop wrapper (icons, runtime probe, local bundle I/O) |
 | `services/voice-local` | Optional offline FastAPI sidecar (`faster-whisper` STT + `kokoro-onnx` streaming TTS) |
 
@@ -127,11 +140,11 @@ pnpm dev
 - **Web App:** `http://localhost:5173`
 - **API / `/mcp` / SSE / Yjs WS (`/collab`):** `http://localhost:8787` (`GET /api/health`, `POST /mcp`, `GET /openapi.json`)
 
-> **Tip:** Open **AI & Keys** on the Dashboard to save your `GEMINI_API_KEY` or `OPENAI_API_KEY` (stored locally in your browser in BYOK mode), configure an OpenAI-compatible local server (e.g., Ollama on `http://localhost:11434/v1`), or copy one-click **MCP** setup commands. You can also test speaker audio anytime with **Test Speaker** (zero API quota).
+> **Tip:** Open **AI & Keys** on the Dashboard to save your `GEMINI_API_KEY` or `OPENAI_API_KEY` (stored locally in your browser in BYOK mode), configure an OpenAI-compatible local server (e.g., Ollama on `http://localhost:11434/v1`), or click **Watch Live Demo** with no key required.
 
 ### Connect External Agents via MCP (`2026-07-28`)
 
-From **Dashboard → MCP & Apps** or **Share**, mint a scoped room token (`viewer`, `commenter`, `drafter`, or `collaborator`) and copy the generated command:
+Enable **Developer & MCP Mode** in **Settings**, then open **MCP & Apps** or **Share** to mint a scoped room token (`viewer`, `commenter`, `drafter`, or `collaborator`) and copy the generated command:
 
 ```bash
 # Claude Code
@@ -166,8 +179,8 @@ codex mcp add coframe --url http://localhost:8787/mcp
 
 ```bash
 pnpm build       # Builds all 9 packages + server + web
-pnpm typecheck   # Strict TypeScript checks across 12 workspace projects
-pnpm test        # Vitest suite (8 suites, 37 tests)
+pnpm typecheck   # Strict TypeScript checks across all workspace projects
+pnpm test        # Vitest suite (8 suites, 40 tests)
 ```
 
 ---

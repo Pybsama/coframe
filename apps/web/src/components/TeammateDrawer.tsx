@@ -70,6 +70,9 @@ interface TeammateDrawerProps {
   onRemoveSource: (id: string) => void;
   onInsertImageToBoard?: (dataUrl: string, name: string) => void;
   onStatus: (msg: string) => void;
+  workspaceLens?: "study" | "design" | "all";
+  onExportAdr?: () => void;
+  onExportStudySheet?: () => void;
 }
 
 export function TeammateDrawer({
@@ -111,7 +114,10 @@ export function TeammateDrawer({
   onAddSources,
   onRemoveSource,
   onInsertImageToBoard,
-  onStatus
+  onStatus,
+  workspaceLens = "all",
+  onExportAdr,
+  onExportStudySheet
 }: TeammateDrawerProps) {
   const [activeTab, setActiveTab] = useState<"chat" | "sources">("chat");
   const [prompt, setPrompt] = useState("");
@@ -383,18 +389,98 @@ export function TeammateDrawer({
           </button>
         </div>
         <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
-          {pack.starterPrompts.slice(0, 2).map((sp) => (
-            <button
-              key={sp}
-              type="button"
-              className="pill-btn"
-              disabled={aiBusy}
-              style={{ fontSize: 11, fontWeight: 500, textAlign: "left" }}
-              onClick={() => onSendMessage(sp)}
-            >
-              {sp.slice(0, 38)}…
-            </button>
-          ))}
+          {(workspaceLens === "study" || (workspaceLens === "all" && modeId === "tutor")) ? (
+            <>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={aiBusy}
+                style={{ fontSize: 11, fontWeight: 600 }}
+                onClick={() =>
+                  onSendMessage(
+                    "Map out the core concepts of this topic (or my uploaded sources) visually on the whiteboard right now, then walk me through it step by step like a human tutor."
+                  )
+                }
+              >
+                Map chapter
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={aiBusy || !hasBoardElements}
+                style={{ fontSize: 11, fontWeight: 600 }}
+                onClick={() =>
+                  onSendMessage(
+                    "Quiz me on what's on the whiteboard. Spotlight one concept, ask me a sharp question to test my understanding, and wait for my answer."
+                  )
+                }
+              >
+                Quiz me
+              </button>
+              {onExportStudySheet && hasBoardElements && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ fontSize: 11, fontWeight: 600 }}
+                  onClick={onExportStudySheet}
+                >
+                  Study Sheet (.md)
+                </button>
+              )}
+            </>
+          ) : (workspaceLens === "design" || (workspaceLens === "all" && modeId === "architect")) ? (
+            <>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={aiBusy || !hasBoardElements}
+                style={{ fontSize: 11, fontWeight: 600 }}
+                onClick={() =>
+                  onSendMessage(
+                    "Critique the architecture on this whiteboard like a staff engineer. Circle real bottlenecks with red pen, propose a cleaner draft layer fix, and explain the tradeoffs."
+                  )
+                }
+              >
+                Critique design
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={aiBusy || !hasBoardElements}
+                style={{ fontSize: 11, fontWeight: 600 }}
+                onClick={() =>
+                  onSendMessage(
+                    "Trace the critical path on this whiteboard using attention_walk_edge, highlight single points of failure or latency bottlenecks, and explain how to fix them."
+                  )
+                }
+              >
+                Find bottlenecks
+              </button>
+              {onExportAdr && hasBoardElements && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ fontSize: 11, fontWeight: 600 }}
+                  onClick={onExportAdr}
+                >
+                  Export ADR (.md)
+                </button>
+              )}
+            </>
+          ) : (
+            pack.starterPrompts.slice(0, 2).map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                className="pill-btn"
+                disabled={aiBusy}
+                style={{ fontSize: 11, fontWeight: 500, textAlign: "left" }}
+                onClick={() => onSendMessage(sp)}
+              >
+                {sp.slice(0, 38)}…
+              </button>
+            ))
+          )}
         </div>
       </div>
 

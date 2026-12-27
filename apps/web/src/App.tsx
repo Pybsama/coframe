@@ -12,6 +12,7 @@ import {
   FolderKanban,
   FolderPlus,
   Frame,
+  GitFork,
   Hand,
   Highlighter,
   ImagePlus,
@@ -34,7 +35,8 @@ import {
   Users,
   Volume2,
   VolumeX,
-  Wand2
+  Wand2,
+  X
 } from "lucide-react";
 import {
   ActionQueue,
@@ -45,6 +47,7 @@ import {
   buildSourcesSummary,
   computeRmsLevel,
   diffSceneGraphs,
+  extractSourceFromFile,
   float32ToPcm16kBase64,
   hasSceneDiffChanges,
   mapToolCallToAction,
@@ -57,6 +60,8 @@ import {
   BoardStore,
   CanvasEngine,
   HUMAN_ORIGIN,
+  exportBoardAsAdr,
+  exportBoardAsStudySheet,
   exportBoardPngBytes,
   exportBoardPrintHtml,
   exportElementsAsSvg,
@@ -97,12 +102,14 @@ import { ContextMenu } from "./components/ContextMenu";
 import { Dashboard } from "./components/Dashboard";
 import { ElementCommentsPanel } from "./components/ElementCommentsPanel";
 import { Minimap } from "./components/Minimap";
+import { PointAskPill } from "./components/PointAskPill";
 import type { LiveVoicePrefs, SearchProviderChoice } from "./components/ProviderSettingsView";
 import { SelectionToolbar } from "./components/SelectionToolbar";
 import { SettingsModal, type AiEtiquette } from "./components/SettingsModal";
 import { ShareModal, type PeerPresenceInfo } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TeammateDrawer, type AiTraceItem } from "./components/TeammateDrawer";
+import { runZeroKeyInteractiveDemo } from "./demo-script";
 import { downloadTextFile } from "./lib/download";
 import { loadBoardSources, saveBoardSources } from "./lib/sources-db";
 
@@ -130,6 +137,10 @@ function getUrlRole(): "viewer" | "owner" {
   if (typeof window === "undefined") return "owner";
   return new URLSearchParams(window.location.search).get("role") === "viewer" ? "viewer" : "owner";
 }
+function hasForkParam(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("fork") === "1";
+}
 interface GlobalPrefs {
   theme: BoardTheme;
   gridStyle: GridStyle;
@@ -144,6 +155,8 @@ interface GlobalPrefs {
   displayName: string;
   responseStyle: "concise" | "balanced" | "deep";
   markerSfxEnabled: boolean;
+  workspaceLens: "study" | "design" | "all";
+  devMode: boolean;
 }
 
 function loadPrefs(): Partial<GlobalPrefs> {
@@ -215,7 +228,7 @@ export function App() {
   const [defaultStyle, setDefaultStyle] = useState<RenderStyle>(initialPrefs.defaultStyle ?? "sketchy");
   const [modeId, setModeId] = useState<ModeId>("co-thinker");
   const [responseStyle, setResponseStyle] = useState<"concise" | "balanced" | "deep">(initialPrefs.responseStyle ?? "balanced");
-  const [markerSfxEnabled, setMarkerSfxEnabled] = useState<boolean>(initialPrefs.markerSfxEnabled ?? false);
+  const [markerSfxEnabled, setMarkerSfxEnabled] = useState<boolean>(initialPrefs.markerSfxEnabled ?? true);
   const [etiquette, setEtiquette] = useState<AiEtiquette>(initialPrefs.etiquette ?? "hands_free");
   const [tool, setTool] = useState<ToolId>("select");
   const [zoom, setZoom] = useState(1);
@@ -248,7 +261,7 @@ export function App() {
   const [voicePrefs, setVoicePrefs] = useState<LiveVoicePrefs>({
     geminiVoice: initialPrefs.geminiVoice ?? "Fola",
     openaiVoice: initialPrefs.openaiVoice ?? "marin",
-    thinkingLevel: initialPrefs.thinkingLevel ?? "low",
+    thinkingLevel: initialPrefs.thinkingLevel ?? "minimal",
     searchProvider: initialPrefs.searchProvider ?? "free"
   });
   const [modularCfg, setModularCfg] = useState<ModularPipelineConfig>(DEFAULT_MODULAR_CFG);
@@ -263,6 +276,13 @@ export function App() {
   const [commentsTargetId, setCommentsTargetId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [collabConnected, setCollabConnected] = useState(false);
+  const [workspaceLens, setWorkspaceLens] = useState<"study" | "design" | "all">(initialPrefs.workspaceLens ?? "all");
+  const [devMode, setDevMode] = useState<boolean>(initialPrefs.devMode ?? false);
+  const [isForkMode, setIsForkMode] = useState<boolean>(() => hasForkParam());
+  const [demoRunning, setDemoRunning] = useState(false);
+  const demoCancelRef = useRef(false);
+  const [fileDragging, setFileDragging] = useState(false);
+  const [droppedBanner, setDroppedBanner] = useState<{ names: string[]; count: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ hitId: string | null; screenX: number; screenY: number } | null>(null);
   const [editing, setEditing] = useState<{
     id: string;
@@ -273,11 +293,16 @@ export function App() {
     h: number;
   } | null>(null);
 
+  useEffect(() => {
+    savePrefs({ workspaceLens, devMode });
+  }, [workspaceLens, devMode]);
+
   const pushCaption = useCallback(
     (transcriptId: string, source: "user" | "model" | "external_agent", text: string, isFinal: boolean) => {
       if (!text.trim()) return;
       if (source === "model" || source === "external_agent") {
         lastCaptionIdRef.current = transcriptId;
+        queueRef.current?.notifyCaptionText(text);
       }
       setCaptions((prev) => {
         const idx = prev.findIndex((c) => c.transcriptId === transcriptId);
@@ -504,6 +529,7 @@ export function App() {
 
     const queue = new ActionQueue(engine, {
       onCaption: (text, source) => pushCaption(`cap_${Date.now()}`, source, text, true),
+      isSpeaking: () => engine.animator.cursors.get("ai_coframe")?.activity === "speaking",
       onWaitingForUser: (prompt) => {
         sfxRef.current?.playTurnChime();
         setWaitingPrompt(prompt);
@@ -1125,8 +1151,25 @@ export function App() {
                     ...prev.slice(-24),
                     { id: `tr_${Date.now()}`, label: `⚠ ${ev.name}: ${res.error ?? "failed"}`, timestamp: Date.now() }
                   ]);
+                  void session.sendToolResult(ev.callId, ev.name, res, true);
+                  return;
                 }
-                void session.sendToolResult(ev.callId, ev.name, res, !res.ok);
+                const isVisualDraw = [
+                  "diagram_create",
+                  "diagram_illustration",
+                  "node_create",
+                  "edge_connect",
+                  "attention_annotate"
+                ].includes(ev.name);
+                const payload = isVisualDraw
+                  ? {
+                      ...res,
+                      status: "drawing_live",
+                      nextStep:
+                        "Drawing live on the whiteboard right now. Immediately continue delivering your full, clear human explanation referencing these exact board labels — do NOT stop early."
+                    }
+                  : res;
+                void session.sendToolResult(ev.callId, ev.name, payload, false);
               });
             } else {
               console.warn("[coframe] unknown/invalid tool_call:", ev.name, ev.args);
@@ -1495,6 +1538,112 @@ export function App() {
     setStatusMsg("Exported Markdown / ADR + Mermaid");
   };
 
+  const handleExportAdr = () => {
+    if (!storeRef.current) return;
+    const md = exportBoardAsAdr(storeRef.current);
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-adr.md`, new TextEncoder().encode(md));
+    setStatusMsg("Exported Architecture Decision Record (ADR)");
+  };
+
+  const handleExportStudySheet = () => {
+    if (!storeRef.current) return;
+    const md = exportBoardAsStudySheet(storeRef.current);
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-study-sheet.md`, new TextEncoder().encode(md));
+    setStatusMsg("Exported Student Study Sheet (.md)");
+  };
+
+  const handleStopDemo = () => {
+    demoCancelRef.current = true;
+    queueRef.current?.interrupt();
+    setDemoRunning(false);
+    setStatusMsg("Stopped live demo");
+  };
+
+  const handleStartDemo = () => {
+    if (demoRunning) return;
+    demoCancelRef.current = false;
+    if (view === "dashboard" || (storeRef.current?.getElements().length ?? 0) > 0) {
+      const created = registry.create({ title: "Live AI Demo · Read Cache", modeId: "architect", template: "blank" });
+      setBoards(registry.list());
+      switchBoard(created.id);
+    }
+    setDemoRunning(true);
+    setCaptionsExpanded(true);
+    setStatusMsg("Running zero-key live AI whiteboard demo…");
+    setTimeout(() => {
+      const q = queueRef.current;
+      if (!q || demoCancelRef.current) {
+        setDemoRunning(false);
+        return;
+      }
+      let stepIdx = 0;
+      void runZeroKeyInteractiveDemo(
+        q,
+        (text) => {
+          stepIdx += 1;
+          pushCaption(`demo_${Date.now()}_${stepIdx}`, "model", text, true);
+        },
+        () => demoCancelRef.current
+      ).finally(() => {
+        setDemoRunning(false);
+        if (!demoCancelRef.current) {
+          setStatusMsg("Demo complete! Accept or Reject the draft Redis cache, or ask AI anything.");
+        }
+      });
+    }, 350);
+  };
+
+  const handleForkSharedBoard = () => {
+    const store = storeRef.current;
+    if (!store) return;
+    const meta = store.getMeta();
+    const created = registry.create({ title: `${meta.title || "Shared Board"} (Fork)`, modeId: meta.modeId, template: "blank" });
+    const copyStore = new BoardStore(created.id, true, store.exportSnapshot());
+    copyStore.updateMeta({ id: created.id, title: created.title });
+    setTimeout(() => copyStore.destroy(), 350);
+    setBoards(registry.list());
+    setIsForkMode(false);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("fork");
+      url.searchParams.delete("role");
+      url.searchParams.set("room", created.id);
+      window.history.replaceState({}, "", url.toString());
+    }
+    switchBoard(created.id);
+    setStatusMsg(`Forked "${meta.title}" into your boards`);
+  };
+
+  const handleCanvasDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setFileDragging(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
+    const added: SourceItem[] = [];
+    for (const f of files) {
+      if (f.size > 15 * 1024 * 1024) continue;
+      try {
+        const src = await extractSourceFromFile(f);
+        added.push(src);
+        if (src.kind === "image" && src.dataUrl) {
+          engineRef.current?.insertImageDataUrl(src.dataUrl);
+        }
+      } catch {
+        // skip unreadable file
+      }
+    }
+    if (added.length > 0) {
+      setSources((prev) => {
+        const next = [...prev, ...added];
+        sourcesRef.current = next;
+        void saveBoardSources(activeBoardId, next);
+        return next;
+      });
+      setDroppedBanner({ names: added.map((a) => a.name), count: added.length });
+      setStatusMsg(`Added ${added.length} dropped file(s) to board sources`);
+    }
+  };
+
   const handleExportBundle = () => {
     if (!storeRef.current) return;
     const bundle = exportPortableBundle(storeRef.current, sources);
@@ -1675,13 +1824,28 @@ export function App() {
           onDefaultStyleChange={setDefaultStyle}
           onEtiquetteChange={setEtiquette}
           onStatus={setStatusMsg}
+          onStartDemo={handleStartDemo}
+          devMode={devMode}
+          onDevModeChange={setDevMode}
         />
       </>
     );
   }
 
   return (
-    <div className={`studio-root${drawerOpen ? " drawer-open" : ""}`}>
+    <div
+      className={`studio-root${drawerOpen ? " drawer-open" : ""}`}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          if (!fileDragging) setFileDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setFileDragging(false);
+      }}
+      onDrop={(e) => void handleCanvasDrop(e)}
+    >
       <div ref={mountRef} className="canvas-mount" aria-label="Coframe infinite whiteboard canvas" />
       <audio ref={audioElRef} autoPlay hidden />
       <input
@@ -1704,14 +1868,150 @@ export function App() {
         }}
       />
 
+      {/* Drop-Anything Front Door Overlay */}
+      {fileDragging && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 16,
+            zIndex: 60,
+            borderRadius: 18,
+            border: "2px dashed var(--secondary)",
+            background: "rgba(0, 105, 109, 0.09)",
+            backdropFilter: "blur(4px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            pointerEvents: "none"
+          }}
+        >
+          <div className="floating-surface" style={{ padding: "14px 22px", borderRadius: 14, fontWeight: 600, fontSize: 15 }}>
+            Drop PDF, notes, code, or image anywhere on the board
+          </div>
+        </div>
+      )}
+
+      {/* Forkable Share Link Banner */}
+      {isForkMode && (
+        <div
+          className="floating-surface"
+          style={{
+            position: "fixed",
+            top: 66,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 45,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "7px 14px",
+            borderRadius: 999
+          }}
+        >
+          <GitFork size={14} color="var(--secondary)" aria-hidden="true" />
+          <span style={{ fontSize: 12.5, fontWeight: 500 }}>Viewing shared board</span>
+          <button type="button" className="pill-btn accept" onClick={handleForkSharedBoard}>
+            Fork to My Boards
+          </button>
+          <button type="button" className="tool-btn" aria-label="Dismiss fork banner" onClick={() => setIsForkMode(false)}>
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Zero-Key Demo Running Banner */}
+      {demoRunning && (
+        <div
+          className="floating-surface"
+          style={{
+            position: "fixed",
+            top: 66,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 46,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "7px 14px",
+            borderRadius: 999,
+            borderColor: "var(--secondary)"
+          }}
+        >
+          <Sparkles size={14} color="var(--secondary)" aria-hidden="true" />
+          <span style={{ fontSize: 12.5, fontWeight: 600 }}>Live AI Whiteboard Demo</span>
+          <button type="button" className="pill-btn" onClick={handleStopDemo}>
+            Stop Demo
+          </button>
+        </div>
+      )}
+
+      {/* Drop-Anything 1-Click Action Banner */}
+      {droppedBanner && !demoRunning && (
+        <div
+          className="floating-surface"
+          style={{
+            position: "fixed",
+            top: isForkMode ? 114 : 66,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 45,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "7px 12px",
+            borderRadius: 999,
+            flexWrap: "wrap"
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+            Added <strong>{droppedBanner.names[0]}</strong>
+            {droppedBanner.count > 1 ? ` (+${droppedBanner.count - 1})` : ""}
+          </span>
+          <button
+            type="button"
+            className="pill-btn accept"
+            onClick={() => {
+              const label = droppedBanner.names.join(", ");
+              setDroppedBanner(null);
+              setDrawerOpen(true);
+              void sendAiMessage(
+                `I just dropped ${label} onto the board. Read it from my sources, draw a clear visual concept map or diagram directly on the whiteboard, and teach it to me step by step like a human tutor.`
+              );
+            }}
+          >
+            <Sparkles size={12} aria-hidden="true" /> Teach me visually
+          </button>
+          <button
+            type="button"
+            className="pill-btn"
+            onClick={() => {
+              const label = droppedBanner.names.join(", ");
+              setDroppedBanner(null);
+              setDrawerOpen(true);
+              void sendAiMessage(
+                `I just dropped ${label} onto the board. Analyze it like a staff engineer, draw the architecture or flow on the board, circle weak spots in red, and propose improvements on the draft layer.`
+              );
+            }}
+          >
+            Critique this
+          </button>
+          <button type="button" className="tool-btn" aria-label="Dismiss file banner" onClick={() => setDroppedBanner(null)}>
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* Subtle zero-clutter empty board whisper (disappears automatically on first element!) */}
-      {(storeRef.current?.getElements().length ?? 0) === 0 && (
+      {(storeRef.current?.getElements().length ?? 0) === 0 && !demoRunning && (
         <div className="empty-whisper" aria-live="polite">
           <p className="empty-whisper-title">Blank canvas, ready when you are</p>
-          <p className="empty-whisper-sub">Sketch with any tool below, or speak live to think and draw together.</p>
+          <p className="empty-whisper-sub">Drop a PDF, notes, or code anywhere — or talk/type to think and draw live.</p>
           <div className="empty-whisper-actions">
             <button type="button" className="voice-orb" onClick={() => void toggleLiveVoice()}>
               <Mic size={14} aria-hidden="true" /> Start Voice
+            </button>
+            <button type="button" className="pill-btn accept" onClick={handleStartDemo}>
+              <Sparkles size={13} aria-hidden="true" /> Watch Live Demo
             </button>
             <button type="button" className="pill-btn" onClick={() => setDrawerOpen(true)}>
               Open Teammate
@@ -1756,20 +2056,30 @@ export function App() {
           </span>
         </div>
 
-        <nav className="mode-group floating-surface" aria-label="AI teammate mode">
-          {(["tutor", "architect", "facilitator", "co-thinker", "explorer"] as const).map((id) => (
+        <nav className="mode-group floating-surface" aria-label="Workspace lens">
+          {(
+            [
+              ["study", "Study", "tutor" as ModeId],
+              ["design", "Design", "architect" as ModeId],
+              ["all", "All", null]
+            ] as const
+          ).map(([lens, label, defaultMode]) => (
             <button
-              key={id}
+              key={lens}
               type="button"
-              aria-pressed={modeId === id}
+              aria-pressed={workspaceLens === lens}
               className="mode-btn"
+              style={workspaceLens === lens ? { fontWeight: 700 } : undefined}
               onClick={() => {
-                setModeId(id);
-                engineRef.current?.store.updateMeta({ modeId: id });
-                registry.update(activeBoardId, { modeId: id });
+                setWorkspaceLens(lens);
+                if (defaultMode) {
+                  setModeId(defaultMode);
+                  engineRef.current?.store.updateMeta({ modeId: defaultMode });
+                  registry.update(activeBoardId, { modeId: defaultMode });
+                }
               }}
             >
-              {BUILTIN_MODE_PACKS[id].name}
+              {label}
             </button>
           ))}
         </nav>
@@ -1795,10 +2105,12 @@ export function App() {
             <Users size={15} aria-hidden="true" />
             {peers.length > 0 ? `Share (${peers.length + 1})` : "Share"}
           </button>
-          <button type="button" className="top-btn connect-accent" onClick={() => setConnectOpen(true)}>
-            <Network size={15} aria-hidden="true" />
-            Connect Apps
-          </button>
+          {devMode && (
+            <button type="button" className="top-btn connect-accent" onClick={() => setConnectOpen(true)}>
+              <Network size={15} aria-hidden="true" />
+              Connect Apps
+            </button>
+          )}
           <button
             type="button"
             className="top-btn"
@@ -1892,6 +2204,32 @@ export function App() {
           void sendAiMessage("Explain or improve the elements I just selected on the board.");
         }}
       />
+
+      {/* Floating Point & Ask Deixis Pill above selected elements */}
+      {selectedElements.length > 0 && !editing && engineRef.current && (() => {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity;
+        for (const el of selectedElements) {
+          if (el.x < minX) minX = el.x;
+          if (el.y < minY) minY = el.y;
+          if (el.x + el.w > maxX) maxX = el.x + el.w;
+        }
+        if (!Number.isFinite(minX)) return null;
+        const screenPt = engineRef.current.worldToScreen((minX + maxX) / 2, minY);
+        const firstLabel = selectedElements[0]?.text?.trim() || selectedElements[0]?.type || "selection";
+        return (
+          <PointAskPill
+            x={screenPt.x}
+            y={screenPt.y - 14}
+            label={firstLabel}
+            count={selectedElements.length}
+            workspaceLens={workspaceLens}
+            onAsk={(prompt) => {
+              setDrawerOpen(true);
+              void sendAiMessage(prompt);
+            }}
+          />
+        );
+      })()}
 
       {commentsTargetId && (() => {
         const target = engineRef.current?.store.getElement(commentsTargetId);
@@ -2295,6 +2633,9 @@ export function App() {
           setStatusMsg(`Placed "${name}" on board`);
         }}
         onStatus={setStatusMsg}
+        workspaceLens={workspaceLens}
+        onExportAdr={handleExportAdr}
+        onExportStudySheet={handleExportStudySheet}
       />
 
       {/* Right-click context menu */}
@@ -2389,9 +2730,13 @@ export function App() {
         }}
         onEtiquetteChange={setEtiquette}
         onMarkerSfxChange={setMarkerSfxEnabled}
+        devMode={devMode}
+        onDevModeChange={setDevMode}
         onExportPng={() => void handleExportPng()}
         onExportSvg={handleExportSvg}
         onExportMarkdown={handleExportMarkdown}
+        onExportAdr={handleExportAdr}
+        onExportStudySheet={handleExportStudySheet}
         onExportBundle={handleExportBundle}
         onImportBundle={() => void handleImportBundle()}
         onClearBoard={handleClearBoard}
@@ -2407,6 +2752,9 @@ export function App() {
         localName={localName}
         onLocalNameChange={setLocalName}
         onStatus={setStatusMsg}
+        devMode={devMode}
+        onExportAdr={handleExportAdr}
+        onExportStudySheet={handleExportStudySheet}
       />
 
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
@@ -2453,9 +2801,12 @@ export function App() {
             { id: "exp-png", group: "Export", label: "Export 2× PNG", run: () => void handleExportPng() },
             { id: "exp-svg", group: "Export", label: "Export Theme-Aware SVG", run: handleExportSvg },
             { id: "exp-pdf", group: "Export", label: "Printable Study / Plan Sheet (PDF)", run: handleExportPrintPdf },
+            { id: "exp-study", group: "Export", label: "Export Student Study Sheet (.md)", run: handleExportStudySheet },
+            { id: "exp-adr", group: "Export", label: "Export Architecture Decision Record (ADR .md)", run: handleExportAdr },
             { id: "exp-md", group: "Export", label: "Export Markdown + Mermaid", run: handleExportMarkdown },
             { id: "exp-wb", group: "Export", label: "Export Portable .wb Bundle (+Sources)", run: handleExportBundle },
-            { id: "share", group: "Collab", label: "Share & Invite / Mint Agent Token", run: () => setShareOpen(true) },
+            { id: "demo", group: "AI", label: "Watch Live Zero-Key AI Demo", run: handleStartDemo },
+            { id: "share", group: "Collab", label: "Share & Invite / Forkable Link", run: () => setShareOpen(true) },
             { id: "keys", group: "Help", label: "Keyboard Shortcuts", shortcut: "?", run: () => setShortcutsOpen(true) }
           ] satisfies CommandPaletteItem[]
         }

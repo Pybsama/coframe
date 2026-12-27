@@ -737,8 +737,8 @@ export class GeminiLiveSession implements LiveBoardSession {
         if (config.interactionId) {
           ws.send(JSON.stringify({ event_type: "interaction.connect", id: config.interactionId }));
         } else {
-          // Lowercase thinking_level on Live Interactions; never "minimal" on Duplex 1
-          const rawLevel = config.thinkingLevel ?? (this.variant === "gemini-live-duplex-1" ? "medium" : "low");
+          // Lowercase thinking_level on Live Interactions; default to "minimal" for fastest response (never "minimal" on Duplex 1)
+          const rawLevel = config.thinkingLevel ?? (this.variant === "gemini-live-duplex-1" ? "medium" : "minimal");
           const level = this.variant === "gemini-live-duplex-1" && rawLevel === "minimal" ? "medium" : rawLevel;
           ws.send(
             JSON.stringify({
@@ -852,7 +852,10 @@ export class GeminiLiveSession implements LiveBoardSession {
                     name: t.name,
                     description: t.description,
                     parameters: t.parameters,
-                    ...(upperThinking !== "MINIMAL" ? { behavior: "NON_BLOCKING" } : {})
+                    // In live voice mode, mark tools NON_BLOCKING so the AI keeps speaking seamlessly
+                    // while drawing on the whiteboard (zero silent pause!). In text mode, keep blocking
+                    // so the instant (<2ms) tool response triggers the full explanation in one turn.
+                    ...(!isTextMode ? { behavior: "NON_BLOCKING" } : {})
                   }))
                 }
               ]
@@ -1045,6 +1048,14 @@ export class GeminiLiveSession implements LiveBoardSession {
     this.emit({ type: "status", status: "in_progress" });
     if (this.transportMode === "webrtc" || this.transportMode === "live_ws") {
       this.sendJson({ event_type: "input", content: [{ type: "text", text: merged }], mode });
+    } else if (this.lastConfig?.outputModality === "text") {
+      // Canonical complete user turn for text-only BidiGenerateContent sessions
+      this.sendJson({
+        clientContent: {
+          turns: [{ role: "user", parts: [{ text: merged }] }],
+          turnComplete: true
+        }
+      });
     } else {
       this.sendJson({ realtimeInput: { text: merged } });
     }

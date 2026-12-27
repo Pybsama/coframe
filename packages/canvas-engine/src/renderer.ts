@@ -2,6 +2,7 @@ import rough from "roughjs";
 import { getStroke } from "perfect-freehand";
 import type { BoardElement, BoardTheme, GridStyle, Point } from "@coframe/schema";
 import {
+  computeMultiPathTip,
   computePerimeterPolyline,
   computePolylineTip,
   easeInOutCubic,
@@ -12,6 +13,7 @@ import {
   type HighlightRing,
   type LaserTrail,
   type LiveCursor,
+  type MoveAnimation,
   type SpotlightState
 } from "./animator.js";
 import { THEME_PALETTES, type ThemePalette } from "./themes.js";
@@ -323,7 +325,8 @@ export function drawElement(
   el: BoardElement,
   theme: BoardTheme,
   revealProgress = 1,
-  extraOpacity = 1
+  extraOpacity = 1,
+  svgPaths?: Point[][]
 ): void {
   const palette = THEME_PALETTES[theme];
   const rc = rough.canvas(ctx.canvas);
@@ -352,16 +355,105 @@ export function drawElement(
   const strokeColor = resolved.strokeColor;
   const baseFill = resolved.fillColor;
 
-  // Real progressive pen-drawing reveal for shapes (replaces flat curtain clip wipe!)
+  // Progressive stroke-by-stroke SVG sketch reveal for AI illustrations & images (zero instant spawn!)
+  if (revealProgress < 1 && el.type === "image") {
+    const isDarkTheme = theme === "dark" || theme === "blueprint";
+    const imgFade = svgPaths && svgPaths.length > 0
+      ? Math.max(0, Math.min(1, (revealProgress - 0.68) / 0.32))
+      : easeOutCubic(Math.max(0, Math.min(1, (revealProgress - 0.22) / 0.78)));
+
+    // 1. Softly fade in the crisp rasterized SVG/image once ink strokes are mostly down
+    if (el.assetUrl && typeof Image !== "undefined") {
+      let img = imageCache.get(el.assetUrl);
+      if (!img) {
+        img = new Image();
+        img.onload = () => imageLoadCallback?.();
+        img.src = el.assetUrl;
+        imageCache.set(el.assetUrl, img);
+      }
+      if (imgFade > 0.01 && img.complete && img.naturalWidth > 0) {
+        ctx.save();
+        ctx.globalAlpha = el.opacity * extraOpacity * imgFade;
+        ctx.drawImage(img, el.x, el.y, el.w, el.h);
+        ctx.restore();
+      }
+    }
+
+    // 2. Draw extracted SVG paths stroke-by-stroke with live nib spark (fading gently as final SVG settles)
+    if (svgPaths && svgPaths.length > 0) {
+      const sketchT = easeInOutCubic(Math.min(1, revealProgress / 0.86));
+      const strokeFade = revealProgress > 0.82 ? Math.max(0, 1 - (revealProgress - 0.82) / 0.18) : 1;
+      const { completed, currentPartial, tip } = computeMultiPathTip(svgPaths, sketchT);
+      if (strokeFade > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = el.opacity * extraOpacity * strokeFade;
+        ctx.strokeStyle = el.author.kind === "ai" ? palette.aiAccent : (isDarkTheme ? "#EAE8E3" : "#1B1C1A");
+        ctx.lineWidth = Math.max(1.8, el.strokeWidth);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        const drawPoly = (pts: Point[]) => {
+          if (pts.length < 2) return;
+          ctx.beginPath();
+          ctx.moveTo(pts[0]!.x, pts[0]!.y);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]!.x, pts[i]!.y);
+          ctx.stroke();
+        };
+        for (const p of completed) drawPoly(p);
+        if (currentPartial.length >= 2) drawPoly(currentPartial);
+
+        if (sketchT < 0.99) {
+          ctx.fillStyle = palette.aiAccent;
+          ctx.globalAlpha = 0.25 * strokeFade;
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = strokeFade;
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    } else {
+      // Fallback progressive border sweep for non-SVG images
+      const outlineT = easeInOutCubic(Math.min(1, revealProgress / 0.6));
+      const { partial } = computePolylineTip(computePerimeterPolyline(el), outlineT);
+      if (partial.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(partial[0]!.x, partial[0]!.y);
+        for (let i = 1; i < partial.length; i++) ctx.lineTo(partial[i]!.x, partial[i]!.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Subtle final border fades in smoothly at end
+    if (imgFade > 0.2) {
+      ctx.save();
+      ctx.globalAlpha = el.opacity * extraOpacity * imgFade;
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 1;
+      roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Real progressive pen-drawing reveal for shapes (zero-snap for cards, frames, math, code_block, table!)
   if (
     revealProgress < 1 &&
     el.type !== "freehand" &&
     el.type !== "arrow" &&
-    el.type !== "line" &&
-    el.type !== "image"
+    el.type !== "line"
   ) {
-    const outlineT = easeInOutCubic(Math.min(1, revealProgress / 0.68));
-    const fillAlpha = Math.max(0, Math.min(1, (revealProgress - 0.36) / 0.44));
+    const isDarkTheme = theme === "dark" || theme === "blueprint";
+    const outlineT = easeInOutCubic(Math.min(1, revealProgress / 0.66));
+    const fillAlpha = Math.max(0, Math.min(1, (revealProgress - 0.34) / 0.44));
     const textT = Math.max(0, Math.min(1, (revealProgress - 0.56) / 0.44));
 
     const fill =
@@ -400,6 +492,68 @@ export function drawElement(
       ctx.restore();
     }
 
+    // 1b. Progressive table chrome (header tint + zebra + ruled grid lines) so table never snaps from raw markdown!
+    if (el.type === "table" && fillAlpha > 0.02) {
+      const tbl = parseMarkdownTable(el.text ?? "");
+      const cols = Math.max(1, tbl.headers.length);
+      const totalRows = Math.max(1, 1 + tbl.rows.length);
+      const colW = el.w / cols;
+      const rowH = Math.min(46, Math.max(28, el.h / totalRows));
+      const gridT = easeOutCubic(Math.max(0, Math.min(1, (revealProgress - 0.36) / 0.34)));
+
+      ctx.save();
+      roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+      ctx.clip();
+      ctx.globalAlpha = el.opacity * extraOpacity * fillAlpha;
+      ctx.fillStyle = palette.aiSoft;
+      ctx.fillRect(el.x, el.y, el.w, rowH);
+      for (let r = 1; r < totalRows; r++) {
+        if (r % 2 === 0) {
+          ctx.fillStyle = isDarkTheme ? "rgba(255,255,255,0.025)" : "rgba(27,28,26,0.022)";
+          ctx.fillRect(el.x, el.y + r * rowH, el.w, rowH);
+        }
+      }
+      if (gridT > 0.01) {
+        ctx.strokeStyle = palette.gridStrong;
+        ctx.lineWidth = 1;
+        for (let r = 1; r < totalRows; r++) {
+          const ry = el.y + r * rowH;
+          ctx.beginPath();
+          ctx.moveTo(el.x, ry);
+          ctx.lineTo(el.x + el.w * gridT, ry);
+          ctx.stroke();
+        }
+        for (let c = 1; c < cols; c++) {
+          const rx = el.x + c * colW;
+          ctx.beginPath();
+          ctx.moveTo(rx, el.y);
+          ctx.lineTo(rx, el.y + el.h * gridT);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 1c. Progressive code_block header bar & math badge
+    if (el.type === "code_block" && fillAlpha > 0.05) {
+      ctx.save();
+      ctx.globalAlpha = el.opacity * extraOpacity * fillAlpha;
+      ctx.fillStyle = isDarkTheme ? "rgba(106, 213, 218, 0.12)" : "rgba(0, 105, 109, 0.12)";
+      roundRect(ctx, el.x + 1, el.y + 1, el.w - 2, 24, 6);
+      ctx.fill();
+      ctx.font = `600 10.5px "DM Mono", monospace`;
+      ctx.fillStyle = palette.aiAccent;
+      ctx.fillText((el.language ?? "code").toUpperCase(), el.x + 12, el.y + 16);
+      ctx.restore();
+    } else if (el.type === "math" && fillAlpha > 0.05) {
+      ctx.save();
+      ctx.globalAlpha = el.opacity * extraOpacity * fillAlpha;
+      ctx.font = `600 10px "DM Mono", monospace`;
+      ctx.fillStyle = palette.aiAccent;
+      ctx.fillText("∑ FORMULA", el.x + 12, el.y + 15);
+      ctx.restore();
+    }
+
     // 2. Seamless progressive outline (uses EXACT RoughJS vertices on sketchy shapes -> zero snap at 100%!)
     if (el.type !== "text") {
       const perimeter = getSeamlessSketchOutline(el, strokeColor, strokeDash) ?? computePerimeterPolyline(el);
@@ -410,7 +564,11 @@ export function drawElement(
         ctx.lineWidth = el.type === "frame" ? 1.5 : el.strokeWidth;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        if (strokeDash) ctx.setLineDash(strokeDash);
+        if (el.type === "frame") {
+          ctx.setLineDash(el.layer === "draft" ? [7, 5] : [6, 4]);
+        } else if (strokeDash) {
+          ctx.setLineDash(strokeDash);
+        }
         ctx.beginPath();
         ctx.moveTo(partial[0]!.x, partial[0]!.y);
         for (let i = 1; i < partial.length; i++) {
@@ -434,18 +592,92 @@ export function drawElement(
       }
     }
 
-    // 3. Typewriter text reveal once shape outline settles
+    // 3. Zero-snap rich progressive text reveal
     if (el.text && textT > 0.02) {
-      const charCount = Math.max(1, Math.ceil(el.text.length * textT));
-      const partialEl: BoardElement = { ...el, text: el.text.slice(0, charCount) };
       ctx.save();
       ctx.globalAlpha = el.opacity * extraOpacity * Math.min(1, textT * 1.4);
       if (el.type === "frame") {
+        const charCount = Math.max(1, Math.ceil(el.text.length * textT));
         ctx.font = `600 12px "DM Mono", monospace`;
         ctx.fillStyle = el.author.kind === "ai" ? palette.aiAccent : palette.inkMuted;
-        ctx.fillText(partialEl.text!.toUpperCase(), el.x + 14, el.y + 22);
+        ctx.fillText(el.text.slice(0, charCount).toUpperCase(), el.x + 14, el.y + 22);
+      } else if (el.type === "math") {
+        // Format LaTeX BEFORE slicing so raw backslashes never flash!
+        const pretty = formatMathText(el.text);
+        const charCount = Math.max(1, Math.ceil(pretty.length * textT));
+        ctx.font = `500 ${Math.max(16, el.fontSize + 2)}px "DM Sans", Georgia, serif`;
+        ctx.fillStyle = resolved.textColor;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(pretty.slice(0, charCount), el.x + el.w / 2, el.y + el.h / 2 + 6, Math.max(40, el.w - 28));
+      } else if (el.type === "code_block") {
+        // Syntax-highlighted progressive code reveal line-by-line
+        const totalChars = el.text.length;
+        let remaining = Math.max(1, Math.ceil(totalChars * textT));
+        ctx.font = `400 12.5px "DM Mono", monospace`;
+        ctx.textBaseline = "top";
+        const codeLines = el.text.split(/\r?\n/);
+        const maxRight = el.x + el.w - 10;
+        for (let li = 0; li < codeLines.length && remaining > 0; li++) {
+          const ly = el.y + 34 + li * 19;
+          if (ly > el.y + el.h - 14) break;
+          let cx = el.x + 12;
+          const tokens = tokenizeCodeLine(codeLines[li]!, el.language);
+          for (const tok of tokens) {
+            if (remaining <= 0 || cx >= maxRight) break;
+            const visible = tok.text.length <= remaining ? tok.text : tok.text.slice(0, remaining);
+            ctx.fillStyle = getCodeTokenColor(tok.kind, isDarkTheme);
+            ctx.fillText(visible, cx, ly);
+            cx += ctx.measureText(visible).width;
+            remaining -= visible.length;
+          }
+          remaining -= 1; // newline budget
+        }
+      } else if (el.type === "table") {
+        // Progressive cell-by-cell table text reveal matching final layout exactly
+        const tbl = parseMarkdownTable(el.text);
+        const cols = Math.max(1, tbl.headers.length);
+        const totalRows = Math.max(1, 1 + tbl.rows.length);
+        const colW = el.w / cols;
+        const rowH = Math.min(46, Math.max(28, el.h / totalRows));
+        const allCells = [tbl.headers, ...tbl.rows];
+        const totalCells = Math.max(1, allCells.length * cols);
+        const visibleCells = Math.max(1, Math.ceil(totalCells * textT));
+
+        roundRect(ctx, el.x, el.y, el.w, el.h, 8);
+        ctx.clip();
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillStyle = resolved.textColor;
+
+        let cellIdx = 0;
+        ctx.font = `600 12.5px "DM Sans", sans-serif`;
+        for (let ci = 0; ci < tbl.headers.length; ci++) {
+          if (cellIdx++ >= visibleCells) break;
+          ctx.fillText(tbl.headers[ci]!, el.x + ci * colW + 10, el.y + rowH / 2, Math.max(16, colW - 20));
+        }
+        ctx.font = `400 12.5px "Commissioner", sans-serif`;
+        for (let ri = 0; ri < tbl.rows.length; ri++) {
+          const cy = el.y + (ri + 1) * rowH + rowH / 2;
+          if (cy > el.y + el.h - 4) break;
+          const row = tbl.rows[ri]!;
+          for (let ci = 0; ci < row.length; ci++) {
+            if (cellIdx++ >= visibleCells) break;
+            ctx.fillText(row[ci]!, el.x + ci * colW + 10, cy, Math.max(16, colW - 20));
+          }
+        }
       } else {
-        drawWrappedText(ctx, partialEl, palette, el.type === "code_block" ? 32 : 14, resolved);
+        const charCount = Math.max(1, Math.ceil(el.text.length * textT));
+        const partialEl: BoardElement = { ...el, text: el.text.slice(0, charCount) };
+        if (el.type === "text" && el.annotationKind === "hint") {
+          ctx.fillStyle = palette.humanSoft;
+          ctx.strokeStyle = palette.redPen;
+          ctx.lineWidth = 1;
+          roundRect(ctx, el.x - 6, el.y - 2, el.w + 12, el.h + 4, 8);
+          ctx.fill();
+          ctx.stroke();
+        }
+        drawWrappedText(ctx, partialEl, palette, el.type === "text" ? 4 : 14, resolved);
       }
       ctx.restore();
     }
@@ -1067,7 +1299,8 @@ export function drawLiveOverlay(
   edgeWalks: EdgeWalk[] = [],
   spotlight: SpotlightState | null = null,
   spotlightElements: BoardElement[] = [],
-  viewportWorld?: { x: number; y: number; w: number; h: number }
+  viewportWorld?: { x: number; y: number; w: number; h: number },
+  moves: MoveAnimation[] = []
 ): void {
   const palette = THEME_PALETTES[theme];
 
@@ -1148,9 +1381,24 @@ export function drawLiveOverlay(
     ctx.restore();
   }
 
-  // Animated in-progress AI strokes
+  // Animated in-progress AI strokes (including stroke-by-stroke SVG sketches)
   for (const s of animatedStrokes) {
-    drawElement(ctx, s.element, theme, s.progress, s.fadeOpacity);
+    drawElement(ctx, s.element, theme, s.progress, s.fadeOpacity, s.svgPaths);
+  }
+
+  // Smoothly gliding AI-moved elements with subtle lift shadow
+  for (const m of moves) {
+    const eased = easeInOutCubic(m.progress);
+    const curX = m.fromX + (m.toX - m.fromX) * eased;
+    const curY = m.fromY + (m.toY - m.fromY) * eased;
+    const lift = Math.sin(m.progress * Math.PI);
+    const ghostEl: BoardElement = { ...m.element, x: curX, y: curY };
+    ctx.save();
+    ctx.shadowColor = theme === "dark" || theme === "blueprint" ? "rgba(0,0,0,0.42)" : "rgba(27,28,26,0.16)";
+    ctx.shadowBlur = 14 * lift + 4;
+    ctx.shadowOffsetY = 6 * lift + 2;
+    drawElement(ctx, ghostEl, theme, 1, 0.96);
+    ctx.restore();
   }
 
   // Human in-progress stroke / shape preview
