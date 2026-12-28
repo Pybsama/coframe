@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { handleMcpRpc } from "@inkpair/mcp-server";
+import { BoardActionSchema } from "@inkpair/schema";
 import { RoomHub } from "./room-hub.js";
 import { extractReadableTextFromHtml, validatePublicUrl } from "./web-tools.js";
 
@@ -102,6 +103,93 @@ describe("@inkpair/server RoomHub + MCP deduplication", () => {
       const reloaded = new RoomHub(tmpDir);
       expect(reloaded.resolveToken(`Bearer ${expired.token}`)).toBeNull();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates createdElementId for REST BoardActionSchema payloads that omit optional id", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "inkpair-rest-dedup-"));
+    try {
+      const hub = new RoomHub(tmpDir);
+      const parsed = BoardActionSchema.safeParse({
+        type: "node.create",
+        kind: "rect",
+        text: "REST Node",
+        placement: { strategy: "open_viewport", gap: 56 },
+        layer: "committed"
+      });
+      expect(parsed.success).toBe(true);
+      if (!parsed.success) return;
+      expect("id" in parsed.data).toBe(false);
+
+      const seen: Array<{ actionId?: string; createdElementId?: string }> = [];
+      const unsub = hub.subscribe("rest-room", (ev) => {
+        seen.push({
+          actionId: "id" in ev.action ? ev.action.id : undefined,
+          createdElementId: ev.createdElementId
+        });
+      });
+
+      const res = await hub.applyAction("rest-room", parsed.data, {
+        peerId: "api_1",
+        name: "API Agent",
+        role: "collaborator"
+      });
+      expect(res.ok).toBe(true);
+      expect(res.elementId).toBeTruthy();
+      expect(seen[0]?.createdElementId).toBe(res.elementId);
+      expect(seen[0]?.actionId).toBe(res.elementId);
+      unsub();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks IPv6 loopback, private/link-local, and hex-normalized IPv4-mapped IPv6 SSRF URLs", async () => {
+    expect((await validatePublicUrl("http://[::1]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[::ffff:127.0.0.1]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[::ffff:7f00:1]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[::ffff:169.254.169.254]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[fe80::1]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[fc00::1]/")).ok).toBe(false);
+    expect((await validatePublicUrl("http://[fd12:3456::1]/")).ok).toBe(false);
+  });
+
+  it("grants collaborator access when INKPAIR_REQUIRE_AUTH=false and blocks billable/proxy routes when true", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "inkpair-auth-test-"));
+    const prevReq = process.env.INKPAIR_REQUIRE_AUTH;
+    const prevData = process.env.INKPAIR_DATA_DIR;
+    try {
+      process.env.INKPAIR_DATA_DIR = tmpDir;
+      process.env.INKPAIR_REQUIRE_AUTH = "false";
+      vi.resetModules();
+      const modOpen = await import("./index.js");
+      const openAuth = modOpen.authorizeRoomAccess(undefined, "main", "read", { requireAuth: false });
+      expect(openAuth.ok).toBe(true);
+      if (openAuth.ok) expect(openAuth.role).toBe("collaborator");
+
+      process.env.INKPAIR_REQUIRE_AUTH = "true";
+      vi.resetModules();
+      const modLocked = await import("./index.js");
+      for (const route of [
+        "/api/search",
+        "/api/sources/fetch",
+        "/api/live/gemini/session",
+        "/api/live/gemini/verify",
+        "/api/live/openai/session"
+      ]) {
+        const res = await modLocked.app.request(route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "test", url: "https://example.com" })
+        });
+        expect(res.status).toBe(401);
+      }
+    } finally {
+      if (prevReq === undefined) delete process.env.INKPAIR_REQUIRE_AUTH;
+      else process.env.INKPAIR_REQUIRE_AUTH = prevReq;
+      if (prevData === undefined) delete process.env.INKPAIR_DATA_DIR;
+      else process.env.INKPAIR_DATA_DIR = prevData;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

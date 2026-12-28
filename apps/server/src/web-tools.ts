@@ -22,12 +22,88 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
+function expandIpv6ToBytes(rawIp: string): number[] | null {
+  const zoneIdx = rawIp.indexOf("%");
+  const ip = (zoneIdx === -1 ? rawIp : rawIp.slice(0, zoneIdx)).toLowerCase();
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (side: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (allowIpv4Tail && i === parts.length - 1 && part.includes(".")) {
+        const octs = part.split(".").map(Number);
+        if (octs.length !== 4 || octs.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        groups.push(((octs[0]! << 8) | octs[1]!) >>> 0, ((octs[2]! << 8) | octs[3]!) >>> 0);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+        groups.push(parseInt(part, 16));
+      }
+    }
+    return groups;
+  };
+
+  let groups: number[];
+  if (halves.length === 2) {
+    const left = parseSide(halves[0]!, false);
+    const right = parseSide(halves[1]!, true);
+    if (!left || !right || left.length + right.length >= 8) return null;
+    groups = [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+  } else {
+    const full = parseSide(halves[0]!, true);
+    if (!full || full.length !== 8) return null;
+    groups = full;
+  }
+
+  const bytes: number[] = [];
+  for (const g of groups) {
+    bytes.push((g >> 8) & 0xff, g & 0xff);
+  }
+  return bytes;
+}
+
 function isPrivateIpv6(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === "::" || lower === "::1") return true;
-  if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) return true;
-  const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped?.[1]) return isPrivateIpv4(mapped[1]);
+  const bytes = expandIpv6ToBytes(ip);
+  if (!bytes || bytes.length !== 16) return true;
+  const allZeroPrefix = bytes.slice(0, 10).every((b) => b === 0);
+
+  // Unspecified (::) and loopback (::1)
+  if (allZeroPrefix && bytes[10] === 0 && bytes[11] === 0 && bytes[12] === 0 && bytes[13] === 0 && bytes[14] === 0) {
+    if (bytes[15] === 0 || bytes[15] === 1) return true;
+  }
+  // IPv4-mapped IPv6 (::ffff:0:0/96) — handles both dotted-quad and hex-normalized forms like ::ffff:7f00:1
+  if (allZeroPrefix && bytes[10] === 0xff && bytes[11] === 0xff) {
+    return isPrivateIpv4(`${bytes[12]}.${bytes[13]}.${bytes[14]}.${bytes[15]}`);
+  }
+  // Deprecated IPv4-compatible IPv6 (::/96)
+  if (allZeroPrefix && bytes[10] === 0 && bytes[11] === 0) {
+    return isPrivateIpv4(`${bytes[12]}.${bytes[13]}.${bytes[14]}.${bytes[15]}`);
+  }
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x64 &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0x9b &&
+    bytes.slice(4, 12).every((b) => b === 0)
+  ) {
+    return isPrivateIpv4(`${bytes[12]}.${bytes[13]}.${bytes[14]}.${bytes[15]}`);
+  }
+  // 6to4 (2002::/16) — inspect embedded IPv4
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) {
+    return isPrivateIpv4(`${bytes[2]}.${bytes[3]}.${bytes[4]}.${bytes[5]}`);
+  }
+  // Unique Local fc00::/7, link-local fe80::/10, deprecated site-local fec0::/10, multicast ff00::/8
+  if ((bytes[0]! & 0xfe) === 0xfc) return true;
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true;
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0xc0) return true;
+  if (bytes[0] === 0xff) return true;
+  // Documentation (2001:db8::/32) & Teredo (2001::/32)
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true;
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) return true;
   return false;
 }
 

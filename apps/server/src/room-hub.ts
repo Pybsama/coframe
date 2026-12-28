@@ -475,9 +475,17 @@ export class RoomHub implements McpRoomExecutor {
     }
 
     this.persistRoom(roomId);
-    // Attach exact created element ID onto the broadcast action so Hocuspocus + SSE never duplicate nodes!
+    // Attach exact created element ID onto the broadcast action so Hocuspocus + SSE never duplicate nodes
+    // (including REST payloads where optional `id` was omitted by Zod parsing).
     const broadcastAction: BoardAction =
-      createdElementId && "id" in action ? ({ ...action, id: createdElementId } as BoardAction) : action;
+      createdElementId &&
+      (action.type === "node.create" ||
+        action.type === "node.update" ||
+        action.type === "node.move" ||
+        action.type === "edge.connect" ||
+        action.type === "frame.group")
+        ? ({ ...action, id: createdElementId } as BoardAction)
+        : action;
     this.broadcast({
       id: `evt_${crypto.randomBytes(4).toString("hex")}`,
       roomId,

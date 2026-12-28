@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -30,23 +31,27 @@ const ALLOWED_ORIGINS = new Set(
 const hub = new RoomHub();
 const app = new Hono();
 
-function isAdminAuthorized(header: string | undefined): boolean {
-  if (!ADMIN_KEY || !header) return false;
+function isAdminAuthorized(header: string | undefined, adminKey = ADMIN_KEY): boolean {
+  if (!adminKey || !header) return false;
   const raw = header.replace(/^Bearer\s+/i, "").trim();
   const a = Buffer.from(raw);
-  const b = Buffer.from(ADMIN_KEY);
+  const b = Buffer.from(adminKey);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function authorizeRoomAccess(
+export function authorizeRoomAccess(
   bearer: string | undefined,
   roomId: string | undefined,
-  minAccess: "read" | "write" | "admin"
+  minAccess: "read" | "write" | "admin",
+  opts?: { requireAuth?: boolean; adminKey?: string; hub?: RoomHub }
 ): { ok: true; role: RoomRole; label: string; peerId: string } | { ok: false; status: 401 | 403; error: string } {
-  if (isAdminAuthorized(bearer)) {
+  const requireAuth = opts?.requireAuth ?? REQUIRE_AUTH;
+  const adminKey = opts?.adminKey ?? ADMIN_KEY;
+  const roomHub = opts?.hub ?? hub;
+  if (isAdminAuthorized(bearer, adminKey)) {
     return { ok: true, role: "owner", label: "Server Admin", peerId: "admin" };
   }
-  const tokenRec = hub.resolveToken(bearer);
+  const tokenRec = roomHub.resolveToken(bearer);
   if (bearer && !tokenRec) {
     return { ok: false, status: 401, error: "Invalid or expired bearer token." };
   }
@@ -67,10 +72,10 @@ function authorizeRoomAccess(
       peerId: `tok_${tokenRec.id}`
     };
   }
-  if (REQUIRE_AUTH) {
+  if (requireAuth) {
     return { ok: false, status: 401, error: "Authentication required. Provide a valid Bearer token." };
   }
-  return { ok: true, role: minAccess === "read" ? "viewer" : "collaborator", label: "Local Client", peerId: "local" };
+  return { ok: true, role: "collaborator", label: "Local Client", peerId: "local" };
 }
 
 function sanitizeRoomId(raw: string): string {
@@ -249,8 +254,15 @@ app.get("/api/rooms/:roomId/events", (c) => {
   });
 });
 
+// Enforce room auth on billable/proxy routes when INKPAIR_REQUIRE_AUTH=true (or when a Bearer token is sent)
+function checkProxyAuth(c: { req: { header: (name: string) => string | undefined } }) {
+  return authorizeRoomAccess(c.req.header("Authorization"), undefined, "write");
+}
+
 // Web search endpoint: Free DuckDuckGo built-in by default, or optional paid keys (Tavily / Brave / Exa / Serper)
 app.post("/api/search", async (c) => {
+  const auth = checkProxyAuth(c);
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const body = (await c.req.json().catch(() => null)) as { query?: string; provider?: SearchProviderId; limit?: number } | null;
   if (!body?.query || typeof body.query !== "string") {
     return c.json({ error: "query string is required" }, 400);
@@ -282,6 +294,8 @@ app.post("/api/search", async (c) => {
 
 // Safe SSRF-guarded link fetcher for Sources panel
 app.post("/api/sources/fetch", async (c) => {
+  const auth = checkProxyAuth(c);
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const body = (await c.req.json().catch(() => null)) as { url?: string } | null;
   if (!body?.url || typeof body.url !== "string") {
     return c.json({ error: "url string is required" }, 400);
@@ -313,8 +327,9 @@ app.post("/api/mcp-client/rpc", async (c) => {
   } catch {
     return c.json({ error: "Invalid serverUrl." }, 400);
   }
-  const host = targetUrl.hostname.toLowerCase();
-  const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  const host = targetUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const isHttp = targetUrl.protocol === "http:" || targetUrl.protocol === "https:";
+  const isLoopback = isHttp && (host === "localhost" || host === "127.0.0.1" || host === "::1");
   if (!(ALLOW_LOCAL_MCP && isLoopback)) {
     const check = await validatePublicUrl(body.serverUrl);
     if (!check.ok) {
@@ -333,10 +348,14 @@ app.post("/api/mcp-client/rpc", async (c) => {
     try {
       const res = await fetch(targetUrl.toString(), {
         method: "POST",
+        redirect: "manual",
         headers,
         signal: ac.signal,
         body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: body.method, params: body.params ?? {} })
       });
+      if (res.status >= 300 && res.status < 400) {
+        return c.json({ error: "Outbound MCP server redirected; redirects are blocked for security." }, 400);
+      }
       const text = await res.text();
       return c.text(text, res.status as 200);
     } finally {
@@ -349,6 +368,8 @@ app.post("/api/mcp-client/rpc", async (c) => {
 
 // Ephemeral Gemini Live Interactions v1beta token broker (supports both AQ.Ab8... and AIza... keys via x-goog-api-key)
 app.post("/api/live/gemini/session", async (c) => {
+  const auth = checkProxyAuth(c);
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const body = (await c.req.json().catch(() => ({}))) as {
     model?: "gemini-live-1" | "gemini-live-duplex-1";
     modeId?: ModeId;
@@ -418,6 +439,8 @@ app.post("/api/live/gemini/session", async (c) => {
 
 // Optional server-assisted key check so AQ.Ab8... keys and CORS-restricted keys verify accurately
 app.post("/api/live/gemini/verify", async (c) => {
+  const auth = checkProxyAuth(c);
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const apiKey = c.req.header("X-Inkpair-Provider-Key") || process.env.GEMINI_API_KEY;
   if (!apiKey) return c.json({ ok: false, message: "No Gemini API key provided." }, 400);
   try {
@@ -435,6 +458,8 @@ app.post("/api/live/gemini/verify", async (c) => {
 
 // Ephemeral OpenAI Realtime secret broker
 app.post("/api/live/openai/session", async (c) => {
+  const auth = checkProxyAuth(c);
+  if (!auth.ok) return c.json({ error: auth.error }, auth.status);
   const body = (await c.req.json().catch(() => ({}))) as {
     model?: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
     voice?: string;
@@ -574,17 +599,24 @@ const collab = HocuspocusServer.configure({
   }
 });
 
-if (SINGLE_PORT_COLLAB) {
-  void collab.listen().then(() => {
-    console.log(
-      `[inkpair-server] HTTP + /mcp + SSE + Yjs WS (/collab) listening on http://localhost:${PORT}${REQUIRE_AUTH ? " [AUTH REQUIRED]" : ""}`
-    );
-  });
-} else {
-  serve({ fetch: app.fetch, port: PORT }, () => {
-    console.log(`[inkpair-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
-  });
-  void collab.listen().then(() => {
-    console.log(`[inkpair-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
-  });
+export { app };
+
+const isMainModule =
+  typeof process.argv[1] === "string" && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  if (SINGLE_PORT_COLLAB) {
+    void collab.listen().then(() => {
+      console.log(
+        `[inkpair-server] HTTP + /mcp + SSE + Yjs WS (/collab) listening on http://localhost:${PORT}${REQUIRE_AUTH ? " [AUTH REQUIRED]" : ""}`
+      );
+    });
+  } else {
+    serve({ fetch: app.fetch, port: PORT }, () => {
+      console.log(`[inkpair-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
+    });
+    void collab.listen().then(() => {
+      console.log(`[inkpair-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
+    });
+  }
 }
