@@ -111,6 +111,7 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TeammateDrawer, type AiTraceItem } from "./components/TeammateDrawer";
 import { runZeroKeyInteractiveDemo } from "./demo-script";
 import { downloadTextFile } from "./lib/download";
+import { WORKSPACE_LENSES, nextWorkspaceLens, type WorkspaceLens } from "./lib/workspace-lens";
 import { loadBoardSources, saveBoardSources } from "./lib/sources-db";
 
 const DEFAULT_MODULAR_CFG: ModularPipelineConfig = {
@@ -155,7 +156,7 @@ interface GlobalPrefs {
   displayName: string;
   responseStyle: "concise" | "balanced" | "deep";
   markerSfxEnabled: boolean;
-  workspaceLens: "study" | "design" | "all";
+  workspaceLens: WorkspaceLens["id"];
   devMode: boolean;
 }
 
@@ -276,7 +277,7 @@ export function App() {
   const [commentsTargetId, setCommentsTargetId] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [collabConnected, setCollabConnected] = useState(false);
-  const [workspaceLens, setWorkspaceLens] = useState<"study" | "design" | "all">(initialPrefs.workspaceLens ?? "all");
+  const [workspaceLens, setWorkspaceLens] = useState<WorkspaceLens["id"]>(initialPrefs.workspaceLens ?? "all");
   const [devMode, setDevMode] = useState<boolean>(initialPrefs.devMode ?? false);
   const [isForkMode, setIsForkMode] = useState<boolean>(() => hasForkParam());
   const [demoRunning, setDemoRunning] = useState(false);
@@ -751,7 +752,19 @@ export function App() {
     }
   }, [etiquette]);
 
-  // Global keyboard shortcuts: `Ctrl+K` Command Palette, `?` Shortcuts, `Ctrl+Shift+L` Auto-Tidy, `Space` PTT
+  const selectWorkspaceLens = useCallback(
+    ({ id, defaultMode }: WorkspaceLens) => {
+      setWorkspaceLens(id);
+      if (defaultMode) {
+        setModeId(defaultMode);
+        engineRef.current?.store.updateMeta({ modeId: defaultMode });
+        registry.update(activeBoardId, { modeId: defaultMode });
+      }
+    },
+    [activeBoardId, registry]
+  );
+
+  // Board keyboard shortcuts
   useEffect(() => {
     if (view !== "board") return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -762,6 +775,15 @@ export function App() {
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "m") {
+        if (e.defaultPrevented || e.isComposing || tag === "SELECT" || document.querySelector("dialog[open]")) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        const next = nextWorkspaceLens(workspaceLens);
+        selectWorkspaceLens(next);
+        setStatusMsg(`Workspace lens set to ${next.label}`);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
         const moved = engineRef.current?.tidyBoard("LR") ?? 0;
@@ -790,7 +812,7 @@ export function App() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [view]);
+  }, [view, workspaceLens, selectWorkspaceLens]);
 
   useEffect(() => {
     localNameRef.current = localName;
@@ -2057,29 +2079,16 @@ export function App() {
         </div>
 
         <nav className="mode-group floating-surface" aria-label="Workspace lens">
-          {(
-            [
-              ["study", "Study", "tutor" as ModeId],
-              ["design", "Design", "architect" as ModeId],
-              ["all", "All", null]
-            ] as const
-          ).map(([lens, label, defaultMode]) => (
+          {WORKSPACE_LENSES.map((lens) => (
             <button
-              key={lens}
+              key={lens.id}
               type="button"
-              aria-pressed={workspaceLens === lens}
+              aria-pressed={workspaceLens === lens.id}
               className="mode-btn"
-              style={workspaceLens === lens ? { fontWeight: 700 } : undefined}
-              onClick={() => {
-                setWorkspaceLens(lens);
-                if (defaultMode) {
-                  setModeId(defaultMode);
-                  engineRef.current?.store.updateMeta({ modeId: defaultMode });
-                  registry.update(activeBoardId, { modeId: defaultMode });
-                }
-              }}
+              style={workspaceLens === lens.id ? { fontWeight: 700 } : undefined}
+              onClick={() => selectWorkspaceLens(lens)}
             >
-              {label}
+              {lens.label}
             </button>
           ))}
         </nav>
