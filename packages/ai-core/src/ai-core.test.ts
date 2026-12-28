@@ -84,6 +84,24 @@ describe("@coframe/ai-core", () => {
     expect(Array.from(base64ToBytes(urlSafe))).toEqual(Array.from(sample));
   });
 
+  it("signals the end of a queued drawing after the final element is committed", async () => {
+    const store = new BoardStore("test-drain", false);
+    const counts: number[] = [];
+    const finished = new Promise<void>((resolve) => {
+      const queue = new ActionQueue(new CanvasEngine(store), {
+        onDrained: () => {
+          counts.push(store.getElements().length);
+          resolve();
+        }
+      });
+      queue.enqueue(mapToolCallToAction("node_create", { text: "Start" })!);
+      queue.enqueue(mapToolCallToAction("node_create", { text: "Finish" })!);
+    });
+    await finished;
+    expect(counts).toEqual([2]);
+    store.destroy();
+  });
+
   it("serializes simultaneous node_create tool calls so boxes never collide", async () => {
     const store = new BoardStore("test-serial", false);
     const engine = new CanvasEngine(store);

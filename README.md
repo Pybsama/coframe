@@ -42,7 +42,7 @@ Open Coframe and click **Watch Live Demo** on the Dashboard (or on any blank can
 
 ### Built for Students & Teams
 - **Workspace Lenses (`Study` / `Design` / `All`):** Clean top-bar lens switcher that adapts quick actions and teammate defaults without clutter. Power-user MCP & agent token plumbing stays neatly tucked behind **Developer & MCP Mode** in Settings.
-- **Drop-Anything Front Door:** Drag and drop a PDF, Markdown chapter, notes, code file, or image directly onto the canvas — Coframe ingests it into board sources and pops a 1-click banner: **Teach me visually** or **Critique this**.
+- **Drop-Anything Front Door:** Drag and drop a PDF, Markdown chapter, notes, code file, or image directly onto the canvas — Coframe ingests it into board sources and pops a 1-click banner: **Teach me visually** or **Critique this**. Drop a Mermaid flowchart (`.mmd` or `.mermaid`) to draw it as a draft you can accept or dismiss. The original file stays in board sources.
 - **Point & Ask Deixis Pill:** Select any element(s) on the canvas to pop a floating pill right above your selection with **Explain**, **Quiz me** (Study) / **Critique** (Design), and an inline **Ask…** input.
 - **1-Click Handoff Exports & Forkable Links:** Export a structured **Student Study Sheet (`.md`)**, **Architecture Decision Record (`ADR .md`)**, **2× PNG**, **theme-aware SVG**, **Printable PDF**, or portable **`.wb` bundle (with Sources)** — or copy a **Forkable Link (`?fork=1`)** so teammates or classmates can preview and clone your board in one click.
 

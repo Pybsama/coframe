@@ -19,6 +19,8 @@ export interface ActionQueueHooks {
   onCheckpoint?: (title: string, summary?: string) => void;
   onActionExecuted?: (entry: { label: string; elementId?: string; type: string }) => void;
   onError?: (message: string) => void;
+  /** Called once after the last sequentially queued action has finished. */
+  onDrained?: () => void;
   /** Optional live voice state check so drawing beats can pace with active AI speech */
   isSpeaking?: () => boolean;
 }
@@ -281,6 +283,7 @@ export class ActionQueue {
       }
     }
     this.draining = false;
+    this.hooks.onDrained?.();
   }
 
   private async executeOne(item: QueuedAction, skipIfExists = false, nonBlockingDraw = false): Promise<ActionResult> {

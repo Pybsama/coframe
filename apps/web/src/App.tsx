@@ -110,9 +110,12 @@ import { ShareModal, type PeerPresenceInfo } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TeammateDrawer, type AiTraceItem } from "./components/TeammateDrawer";
 import { runZeroKeyInteractiveDemo } from "./demo-script";
+import { droppedMermaidActions } from "./lib/mermaid-drop";
 import { downloadTextFile } from "./lib/download";
 import { WORKSPACE_LENSES, nextWorkspaceLens, type WorkspaceLens } from "./lib/workspace-lens";
 import { loadBoardSources, saveBoardSources } from "./lib/sources-db";
+
+const MERMAID_IMPORT = { actorPeerId: "mermaid-import", actorName: "Mermaid import" };
 
 const DEFAULT_MODULAR_CFG: ModularPipelineConfig = {
   llmBaseUrl: "http://localhost:11434/v1",
@@ -547,6 +550,13 @@ export function App() {
           { id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label: `⚠ ${msg}`, timestamp: Date.now() }
         ]);
       },
+      onDrained: () => {
+        // A file has no live session to clear its cursor after the last stroke.
+        if (engine.animator.cursors.has(MERMAID_IMPORT.actorPeerId)) {
+          engine.animator.removeCursor(MERMAID_IMPORT.actorPeerId);
+          engine.markLiveDirty();
+        }
+      },
       onActionExecuted: (entry) => {
         setTrace((prev) => [
           ...prev.slice(-24),
@@ -647,6 +657,7 @@ export function App() {
       if (humanVisionTimerRef.current) clearTimeout(humanVisionTimerRef.current);
       setCollabConnected(false);
       setPeers([]);
+      queueRef.current = null;
       engine.unmount();
       void sfxRef.current?.close();
       sfxRef.current = null;
@@ -1641,12 +1652,23 @@ export function App() {
     setFileDragging(false);
     const files = Array.from(e.dataTransfer?.files ?? []);
     if (files.length === 0) return;
+    const queue = queueRef.current;
+    let diagrams = 0;
     const added: SourceItem[] = [];
     for (const f of files) {
       if (f.size > 15 * 1024 * 1024) continue;
       try {
         const src = await extractSourceFromFile(f);
         added.push(src);
+        const actions = queue && !isViewer ? await droppedMermaidActions(f, src.id) : [];
+        // A board switch while reading the file must not draw on the next board.
+        if (queueRef.current !== queue) return;
+        if (queue && actions.length > 0) {
+          for (const action of actions) {
+            queue.enqueue(action, MERMAID_IMPORT);
+          }
+          diagrams++;
+        }
         if (src.kind === "image" && src.dataUrl) {
           engineRef.current?.insertImageDataUrl(src.dataUrl);
         }
@@ -1654,7 +1676,7 @@ export function App() {
         // skip unreadable file
       }
     }
-    if (added.length > 0) {
+    if (added.length > 0 && queueRef.current === queue) {
       setSources((prev) => {
         const next = [...prev, ...added];
         sourcesRef.current = next;
@@ -1662,7 +1684,8 @@ export function App() {
         return next;
       });
       setDroppedBanner({ names: added.map((a) => a.name), count: added.length });
-      setStatusMsg(`Added ${added.length} dropped file(s) to board sources`);
+      const message = `Added ${added.length} ${added.length === 1 ? "file" : "files"} to board sources.`;
+      setStatusMsg(diagrams ? `${message} Queued ${diagrams} Mermaid ${diagrams === 1 ? "draft" : "drafts"}.` : message);
     }
   };
 
@@ -1908,7 +1931,7 @@ export function App() {
           }}
         >
           <div className="floating-surface" style={{ padding: "14px 22px", borderRadius: 14, fontWeight: 600, fontSize: 15 }}>
-            Drop PDF, notes, code, or image anywhere on the board
+            Drop a PDF, notes, code, image, or Mermaid diagram anywhere on the board
           </div>
         </div>
       )}
