@@ -39,6 +39,16 @@ const previews = {
       <rect x="115" y="40" width="23" height="14" rx="2" stroke="var(--ink-muted)" fill="var(--surface)" />
     </g>
   ),
+  "event-bus": (
+    <g fill="var(--secondary-soft)">
+      <path d="M33 32h23m29 0h11V16h15M96 32v16h15" fill="none" />
+      <rect x="9" y="24" width="24" height="16" rx="3" />
+      <rect x="56" y="20" width="29" height="24" rx="4" stroke="var(--primary)" fill="var(--primary-soft)" />
+      <path d="M62 29h17m-17 6h17" stroke="var(--primary)" />
+      <rect x="111" y="8" width="24" height="16" rx="3" />
+      <rect x="111" y="40" width="24" height="16" rx="3" />
+    </g>
+  ),
   raft: (
     <g>
       <path d="M38 17 63 28M38 47l25-11" />
@@ -47,6 +57,19 @@ const previews = {
       <circle cx="74" cy="32" r="12" stroke="var(--primary)" fill="var(--primary-soft)" />
       <path d="M86 32h16m-5-5 5 5-5 5" />
       <circle cx="117" cy="32" r="10" strokeDasharray="3 3" />
+    </g>
+  ),
+  "reaction-map": (
+    <g>
+      <path d="M8 42l12-10 11 7m30 3 12-10m39 10 12-10 11 7" />
+      <path d="M40 32h14m-4-4 4 4-4 4M86 32h14m-4-4 4 4-4 4" stroke="var(--ink-muted)" />
+      <g stroke="var(--primary)" fill="var(--primary-soft)">
+        <circle cx="31" cy="39" r="4" />
+        <path d="M71 33V18m4 14V18m47 15V18m4 15V18" />
+        <circle cx="73" cy="14" r="4" />
+        <circle cx="124" cy="14" r="4" />
+        <circle cx="135" cy="39" r="4" />
+      </g>
     </g>
   ),
   "water-cycle": (

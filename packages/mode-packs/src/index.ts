@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MODE_SYSTEM_PROMPTS } from "@inkpair/ai-core";
+import { BoardTemplateIdSchema } from "@inkpair/schema";
 import type { BoardElement, BoardTemplateId, GridStyle, ModeId, RenderStyle } from "@inkpair/schema";
 import { elementToRect, routeSmartConnector } from "@inkpair/layout-engine";
 import { AI_ORIGIN, HUMAN_ORIGIN, type BoardStore, seedSampleRaftBoard } from "@inkpair/canvas-engine";
@@ -13,9 +14,7 @@ export const ModePackManifestSchema = z.object({
   defaultGrid: z.enum(["dots", "grid", "ruled", "none"]).default("grid"),
   systemPrompt: z.string().min(1),
   starterPrompts: z.array(z.string()).default([]),
-  recommendedTemplate: z
-    .enum(["blank", "raft", "system-design", "workshop", "roadmap", "water-cycle", "photosynthesis", "fractions-pizza"])
-    .default("blank")
+  recommendedTemplate: BoardTemplateIdSchema.default("blank")
 });
 export type ModePackManifest = z.infer<typeof ModePackManifestSchema>;
 
@@ -57,11 +56,25 @@ export const BOARD_TEMPLATE_CATALOG: BoardTemplateMeta[] = [
     description: "Edge gateway, CRDT cluster, Redis pub/sub, Postgres & trade-off table"
   },
   {
+    id: "event-bus",
+    title: "Event Bus",
+    modeId: "architect",
+    category: "Work & Planning",
+    description: "Trace an order event to two services and plan for duplicate deliveries"
+  },
+  {
     id: "raft",
     title: "Raft Consensus Study",
     modeId: "tutor",
     category: "Learning",
     description: "Interactive distributed systems lesson with ghost proposal & checkpoints"
+  },
+  {
+    id: "reaction-map",
+    title: "Reaction Map",
+    modeId: "tutor",
+    category: "Learning",
+    description: "Follow ethanol through two oxidation steps and compare functional groups"
   },
   {
     id: "water-cycle",
@@ -254,6 +267,47 @@ export function seedBoardTemplate(store: BoardStore, template: BoardTemplateId):
   const now = Date.now();
   const human = { kind: "human" as const, peerId: "local-user", displayName: "You" };
   const ai = { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" };
+
+  if (template === "event-bus") {
+    store.updateMeta({ title: "Microservices Event Bus", modeId: "architect", defaultStyle: "crisp", gridStyle: "dots" });
+    const service = (id: string, x: number, y: number, text: string) =>
+      makeSimpleEl({ id, type: "rect", x, y, w: 210, h: 90, text, textAlign: "center", style: "crisp" });
+    const orders = service("eb_orders", 80, 200, "Order service\nSave the order");
+    const bus = makeSimpleEl({
+      id: "eb_bus", type: "rect", x: 450, y: 200, w: 180, h: 90, style: "crisp",
+      text: "Event bus\nOrders topic", textAlign: "center", fillColor: "#E6F6F7"
+    });
+    const inventory = service("eb_inventory", 790, 100, "Inventory service\nReserve stock");
+    const receipts = service("eb_receipts", 790, 300, "Receipt service\nEmail the customer");
+    const question = makeSimpleEl({
+      id: "eb_question", type: "sticky", x: 365, y: 400, w: 350, h: 100, style: "crisp",
+      fillColor: "#FFF5DB", strokeColor: "#D9B96B",
+      text: "If OrderPlaced arrives twice, how can each service avoid repeating its work?"
+    });
+    for (const node of [orders, bus, inventory, receipts, question]) store.upsertElement(node, AI_ORIGIN, "owner");
+    connectNodes(store, "eb_publish", orders, bus, "OrderPlaced");
+    connectNodes(store, "eb_reserve", bus, inventory);
+    connectNodes(store, "eb_notify", bus, receipts);
+    return;
+  }
+
+  if (template === "reaction-map") {
+    store.updateMeta({ title: "Ethanol Reaction Map", modeId: "tutor", defaultStyle: "sketchy", gridStyle: "dots" });
+    const compound = (id: string, x: number, text: string, fillColor: string) =>
+      makeSimpleEl({ id, type: "rect", x, y: 140, w: 210, h: 116, text, textAlign: "center", fillColor });
+    const alcohol = compound("rx_alcohol", 80, "Ethanol\nCH₃CH₂OH\nPrimary alcohol", "#E6F6F7");
+    const aldehyde = compound("rx_aldehyde", 430, "Ethanal\nCH₃CHO\nAldehyde", "#FFFFFF");
+    const acid = compound("rx_acid", 780, "Ethanoic acid\nCH₃COOH\nCarboxylic acid", "#FFEDE9");
+    const quiz = makeSimpleEl({
+      id: "rx_quiz", type: "sticky", x: 360, y: 340, w: 350, h: 120, semanticRole: "quiz_blank",
+      strokeColor: "#D9B96B", strokeDash: "dashed", fillColor: "#FFF5DB",
+      text: "Compare the three formulas. What changes at the end of the carbon chain in each step?"
+    });
+    for (const node of [alcohol, aldehyde, acid, quiz]) store.upsertElement(node, AI_ORIGIN, "owner");
+    connectNodes(store, "rx_first", alcohol, aldehyde, "oxidation");
+    connectNodes(store, "rx_second", aldehyde, acid, "oxidation");
+    return;
+  }
 
   if (template === "system-design") {
     store.updateMeta({

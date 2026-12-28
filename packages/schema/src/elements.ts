@@ -111,6 +111,8 @@ export const BoardTemplateIdSchema = z.enum([
   "system-design",
   "workshop",
   "roadmap",
+  "event-bus",
+  "reaction-map",
   "water-cycle",
   "photosynthesis",
   "fractions-pizza"

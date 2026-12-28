@@ -118,7 +118,7 @@ flowchart LR
 | `@inkpair/canvas-engine` | 4-layer Canvas2D engine, perimeter + writing-phase animator, `MoveAnimation`, SVG/PNG/PDF/ADR/Study Sheet/`.wb` exporters, Excalidraw importer |
 | `@inkpair/ai-core` | Causal story-order `ActionQueue`, SVG stroke sanitizer, board-first perception prompts, Sources PDF/file extraction, WebAudio PCM scheduler |
 | `@inkpair/providers` | `GeminiLiveSession`, `OpenAIRealtimeSession`, `ModularPipelineSession`, `<wb-action>` stream parser |
-| `@inkpair/mode-packs` | `Tutor`, `Architect`, `Facilitator`, `Co-Thinker`, and `Kids Explorer` modes + 8 starter templates |
+| `@inkpair/mode-packs` | `Tutor`, `Architect`, `Facilitator`, `Co-Thinker`, and `Kids Explorer` modes + 10 starter templates |
 | `@inkpair/platform` | `PlatformBridge` abstraction for Web storage/files vs. Desktop OS integration |
 | `@inkpair/mcp-server` | Stateless MCP `2026-07-28` JSON-RPC 2.0 handler + `inkpair-mcp` stdio CLI |
 | `@inkpair/agent-sdk` | Lightweight TypeScript client SDK for external agents |
