@@ -109,10 +109,27 @@ export interface SnapGuide {
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
-let imageLoadCallback: (() => void) | null = null;
+const imageLoadCallbacks = new Set<() => void>();
+const roughCanvasCache = new WeakMap<HTMLCanvasElement, ReturnType<typeof rough.canvas>>();
 
-export function setImageLoadCallback(cb: () => void): void {
-  imageLoadCallback = cb;
+function getRoughCanvas(canvas: HTMLCanvasElement): ReturnType<typeof rough.canvas> {
+  let rc = roughCanvasCache.get(canvas);
+  if (!rc) {
+    rc = rough.canvas(canvas);
+    roughCanvasCache.set(canvas, rc);
+  }
+  return rc;
+}
+
+function notifyImageLoad(): void {
+  imageLoadCallbacks.forEach((cb) => cb());
+}
+
+export function setImageLoadCallback(cb: () => void): () => void {
+  imageLoadCallbacks.add(cb);
+  return () => {
+    imageLoadCallbacks.delete(cb);
+  };
 }
 
 export interface CameraState {
@@ -329,7 +346,7 @@ export function drawElement(
   svgPaths?: Point[][]
 ): void {
   const palette = THEME_PALETTES[theme];
-  const rc = rough.canvas(ctx.canvas);
+  const rc = getRoughCanvas(ctx.canvas);
   const strokeDash =
     el.layer === "draft"
       ? [7, 5]
@@ -367,7 +384,7 @@ export function drawElement(
       let img = imageCache.get(el.assetUrl);
       if (!img) {
         img = new Image();
-        img.onload = () => imageLoadCallback?.();
+        img.onload = () => notifyImageLoad();
         img.src = el.assetUrl;
         imageCache.set(el.assetUrl, img);
       }
@@ -917,7 +934,7 @@ export function drawElement(
         let img = imageCache.get(el.assetUrl);
         if (!img) {
           img = new Image();
-          img.onload = () => imageLoadCallback?.();
+          img.onload = () => notifyImageLoad();
           img.src = el.assetUrl;
           imageCache.set(el.assetUrl, img);
         }

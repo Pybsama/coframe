@@ -92,23 +92,36 @@ export class CanvasEngine {
   private hadLiveContent = false;
   private callbacks: EngineCallbacks;
   private unsubscribeStore: (() => void) | null = null;
+  private unsubscribeImageLoad: (() => void) | null = null;
 
   constructor(store: BoardStore, callbacks: EngineCallbacks = {}) {
     this.store = store;
     this.callbacks = callbacks;
-    setImageLoadCallback(() => {
-      this.staticDirty = true;
-    });
     this.rebuildSpatial();
-    this.unsubscribeStore = this.store.subscribe(() => {
-      this.rebuildSpatial();
-      this.staticDirty = true;
-      this.bgDirty = true;
-      this.liveDirty = true;
-    });
+    this.attachSubscriptions();
+  }
+
+  private attachSubscriptions(): void {
+    if (!this.unsubscribeImageLoad) {
+      this.unsubscribeImageLoad = setImageLoadCallback(() => {
+        this.staticDirty = true;
+      });
+    }
+    if (!this.unsubscribeStore) {
+      this.unsubscribeStore = this.store.subscribe(() => {
+        this.rebuildSpatial();
+        this.staticDirty = true;
+        this.bgDirty = true;
+        this.liveDirty = true;
+      });
+    }
   }
 
   mount(container: HTMLElement): void {
+    if (this.liveCanvas || this.rafId !== null) {
+      this.unmount();
+    }
+    this.attachSubscriptions();
     this.container = container;
     if (getComputedStyle(container).position === "static") {
       container.style.position = "relative";
@@ -144,11 +157,24 @@ export class CanvasEngine {
   }
 
   unmount(): void {
-    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
     this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.unsubscribeStore?.();
-    if (this.settleTimer) clearTimeout(this.settleTimer);
-    if (this.clusterPanTimer) clearTimeout(this.clusterPanTimer);
+    this.unsubscribeStore = null;
+    this.unsubscribeImageLoad?.();
+    this.unsubscribeImageLoad = null;
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    if (this.clusterPanTimer) {
+      clearTimeout(this.clusterPanTimer);
+      this.clusterPanTimer = null;
+    }
     if (this.liveCanvas) {
       this.liveCanvas.removeEventListener("pointerdown", this.onPointerDown);
       this.liveCanvas.removeEventListener("pointermove", this.onPointerMove);
@@ -166,6 +192,9 @@ export class CanvasEngine {
     this.bgCanvas?.remove();
     this.staticCanvas?.remove();
     this.liveCanvas?.remove();
+    this.bgCanvas = null;
+    this.staticCanvas = null;
+    this.liveCanvas = null;
     this.container = null;
   }
 
@@ -1206,6 +1235,8 @@ export class CanvasEngine {
     e.preventDefault();
     const file = e.dataTransfer?.files?.[0];
     if (!file || !file.type.startsWith("image/") || !this.liveCanvas) return;
+    // Prevent bubbling to app-level drop handler which would insert a duplicate image.
+    e.stopPropagation();
     const rect = this.liveCanvas.getBoundingClientRect();
     const world = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
     const reader = new FileReader();

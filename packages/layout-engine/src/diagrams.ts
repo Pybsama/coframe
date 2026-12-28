@@ -466,6 +466,7 @@ function solveMindmap(
   inputs: DiagramNodeInput[],
   edges: DiagramEdgeInput[]
 ): { nodes: SolvedDiagramNode[]; edges: SolvedDiagramEdge[] } {
+  if (inputs.length === 0) return { nodes: [], edges: [] };
   const root = inputs[0]!;
   const rootSz = estimateNodeSize("ellipse", root.label, root.subtext);
   const rootNode: SolvedDiagramNode = {

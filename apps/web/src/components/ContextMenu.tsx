@@ -29,17 +29,21 @@ export function ContextMenu({
   useEffect(() => {
     if (!menu) return;
     const close = () => onClose();
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", (e) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
-    });
-    return () => window.removeEventListener("pointerdown", close);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [menu, onClose]);
 
   if (!menu) return null;
 
-  const left = Math.min(menu.screenX, window.innerWidth - 210);
-  const top = Math.min(menu.screenY, window.innerHeight - 280);
+  const left = Math.max(8, Math.min(menu.screenX, window.innerWidth - 210));
+  const top = Math.max(8, Math.min(menu.screenY, window.innerHeight - 280));
 
   return (
     <div

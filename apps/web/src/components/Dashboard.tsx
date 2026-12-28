@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Copy,
   Download,
@@ -97,6 +97,7 @@ export function Dashboard({
   const [templateCat, setTemplateCat] = useState<"All" | "Work & Planning" | "Learning" | "Kids & Fun">("All");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const renameCancelledRef = useRef(false);
 
   const visibleTemplates =
     templateCat === "All"
@@ -263,15 +264,25 @@ export function Dashboard({
                         value={renameDraft}
                         aria-label={`Rename ${b.title}`}
                         onChange={(e) => setRenameDraft(e.target.value)}
+                        onFocus={() => {
+                          renameCancelledRef.current = false;
+                        }}
                         onBlur={() => {
-                          if (renameDraft.trim()) onRenameBoard(b.id, renameDraft.trim());
+                          if (!renameCancelledRef.current && renameDraft.trim()) {
+                            onRenameBoard(b.id, renameDraft.trim());
+                          }
+                          renameCancelledRef.current = false;
                           setRenamingId(null);
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === "Escape") setRenamingId(null);
+                          if (e.key === "Escape") {
+                            renameCancelledRef.current = true;
+                            setRenamingId(null);
+                          }
                           if (e.key === "Enter") {
                             e.preventDefault();
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            renameCancelledRef.current = false;
                             if (renameDraft.trim()) onRenameBoard(b.id, renameDraft.trim());
                             setRenamingId(null);
                           }

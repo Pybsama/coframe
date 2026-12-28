@@ -111,23 +111,31 @@ export interface LiveCursor {
  * Estimates natural human drawing duration scaled by shape perimeter (Fitts-like cadence):
  * tiny labels sweep briskly (~300ms), cards feel deliberate (~500–700ms), large frames sweep purposefully (~850–1050ms).
  */
+function safeDuration(v: number | undefined, min: number, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.max(min, v) : fallback;
+}
+
 export function estimateNaturalDrawDuration(el: Pick<BoardElement, "type" | "w" | "h" | "points">, hintMs?: number): number {
+  const safeHint = typeof hintMs === "number" && Number.isFinite(hintMs) && hintMs > 0 ? hintMs : undefined;
   let length = 0;
   if ((el.type === "arrow" || el.type === "line" || el.type === "freehand") && el.points && el.points.length >= 2) {
     for (let i = 0; i < el.points.length - 1; i++) {
       length += Math.hypot(el.points[i + 1]!.x - el.points[i]!.x, el.points[i + 1]!.y - el.points[i]!.y);
     }
-    const natural = Math.round(Math.max(190, Math.min(540, 140 + length * 0.44)));
-    return hintMs ? Math.round((natural + hintMs) * 0.5) : natural;
+    const natural = Math.round(Math.max(190, Math.min(540, 140 + (Number.isFinite(length) ? length : 0) * 0.44)));
+    return safeHint ? Math.round((natural + safeHint) * 0.5) : natural;
   }
   if (el.type === "text") {
-    return Math.round(Math.max(170, Math.min(360, 130 + el.w * 0.6)));
+    const w = Number.isFinite(el.w) ? el.w : 120;
+    return Math.round(Math.max(170, Math.min(360, 130 + w * 0.6)));
   }
-  length = el.type === "ellipse" ? Math.PI * (el.w + el.h) * 0.5 : 2 * (el.w + el.h);
+  const w = Number.isFinite(el.w) ? el.w : 160;
+  const h = Number.isFinite(el.h) ? el.h : 80;
+  length = el.type === "ellipse" ? Math.PI * (w + h) * 0.5 : 2 * (w + h);
   const minMs = el.type === "frame" ? 440 : 240;
   const maxMs = el.type === "frame" ? 780 : 620;
   const natural = Math.round(Math.max(minMs, Math.min(maxMs, 175 + length * 0.3)));
-  return hintMs ? Math.round(natural * 0.72 + hintMs * 0.28) : natural;
+  return safeHint ? Math.round(natural * 0.72 + safeHint * 0.28) : natural;
 }
 
 /** Smooth human-like ease-out curve for natural drawing cadence */
@@ -398,7 +406,7 @@ export class AnimationController {
       element,
       turnEpoch,
       startedAt: now,
-      durationMs: Math.max(120, durationMs),
+      durationMs: safeDuration(durationMs, 120, 320),
       progress: 0,
       cancelling: false,
       fadeOpacity: 1,
@@ -434,7 +442,7 @@ export class AnimationController {
       toX,
       toY,
       startedAt: now,
-      durationMs: Math.max(180, durationMs),
+      durationMs: safeDuration(durationMs, 180, 360),
       progress: 0,
       actorPeerId,
       onComplete
@@ -448,12 +456,13 @@ export class AnimationController {
   }
 
   addLaser(points: Point[], color: string, durationMs = 1600, now = performance.now()): void {
+    if (points.length < 2) return;
     this.lasers.push({
       id: `laser_${Math.random().toString(36).slice(2, 8)}`,
       points,
       color,
       startedAt: now,
-      durationMs
+      durationMs: safeDuration(durationMs, 120, 1600)
     });
   }
 
@@ -476,7 +485,7 @@ export class AnimationController {
       color,
       label,
       startedAt: now,
-      durationMs
+      durationMs: safeDuration(durationMs, 120, 2400)
     });
   }
 
@@ -498,7 +507,7 @@ export class AnimationController {
       color,
       label,
       startedAt: now,
-      durationMs
+      durationMs: safeDuration(durationMs, 120, 2600)
     });
   }
 
@@ -516,7 +525,7 @@ export class AnimationController {
       color,
       label,
       startedAt: now,
-      durationMs: Math.max(400, durationMs)
+      durationMs: safeDuration(durationMs, 400, 1800)
     });
   }
 
@@ -536,7 +545,7 @@ export class AnimationController {
       color,
       label,
       startedAt: now,
-      durationMs: Math.max(600, durationMs)
+      durationMs: safeDuration(durationMs, 600, 3400)
     };
   }
 

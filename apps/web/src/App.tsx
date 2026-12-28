@@ -208,6 +208,11 @@ export function App() {
   const micCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micRafRef = useRef<number | null>(null);
+  const micGenRef = useRef(0);
+  const micNodesRef = useRef<AudioNode[]>([]);
+  const stopMicStreamingRef = useRef<(() => Promise<void>) | null>(null);
+  const sessionInFlightRef = useRef<Promise<LiveBoardSession | null> | null>(null);
+  const editingCancelledRef = useRef(false);
   const etiquetteRef = useRef<AiEtiquette>("hands_free");
   const pttHeldRef = useRef(false);
   const visionEnabledRef = useRef(false);
@@ -662,6 +667,7 @@ export function App() {
       engine.unmount();
       void sfxRef.current?.close();
       sfxRef.current = null;
+      void stopMicStreamingRef.current?.();
       void playbackRef.current?.close();
       playbackRef.current = null;
       void liveSessionRef.current?.disconnect("complete");
@@ -907,26 +913,45 @@ export function App() {
   }, []);
 
   const stopMicStreaming = useCallback(async () => {
+    micGenRef.current += 1;
     if (micRafRef.current !== null) {
       cancelAnimationFrame(micRafRef.current);
       micRafRef.current = null;
     }
     setMicLevel(0);
+    for (const node of micNodesRef.current) {
+      try {
+        node.disconnect();
+      } catch {
+        // ignore already-disconnected node
+      }
+    }
+    micNodesRef.current = [];
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
     micStreamRef.current = null;
     if (workletUrlRef.current) {
       URL.revokeObjectURL(workletUrlRef.current);
       workletUrlRef.current = null;
     }
-    await micCtxRef.current?.close();
+    const ctx = micCtxRef.current;
     micCtxRef.current = null;
+    await ctx?.close();
   }, []);
 
+  useEffect(() => {
+    stopMicStreamingRef.current = stopMicStreaming;
+  }, [stopMicStreaming]);
+
   const startMicPcmStreaming = useCallback(async (session: LiveBoardSession) => {
+    const gen = ++micGenRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       });
+      if (micGenRef.current !== gen || !session.isConnected()) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       micStreamRef.current = stream;
       const ctx = new AudioContext();
       micCtxRef.current = ctx;
@@ -935,6 +960,7 @@ export function App() {
       let lastMeterUpdate = 0;
 
       const handlePcmFrame = (data: Float32Array) => {
+        if (micGenRef.current !== gen || !session.isConnected()) return;
         const now = performance.now();
         const muted = (etiquetteRef.current === "ptt" || etiquetteRef.current === "ask_only") && !pttHeldRef.current;
         if (now - lastMeterUpdate > 65) {
@@ -952,6 +978,16 @@ export function App() {
           const url = URL.createObjectURL(blob);
           workletUrlRef.current = url;
           await ctx.audioWorklet.addModule(url);
+          if (micGenRef.current !== gen || !session.isConnected()) {
+            stream.getTracks().forEach((t) => t.stop());
+            if (workletUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              workletUrlRef.current = null;
+            }
+            if (micCtxRef.current === ctx) micCtxRef.current = null;
+            void ctx.close();
+            return;
+          }
           const worklet = new AudioWorkletNode(ctx, "inkpair-pcm-capture");
           const silentGain = ctx.createGain();
           silentGain.gain.value = 0;
@@ -959,8 +995,15 @@ export function App() {
           src.connect(worklet);
           worklet.connect(silentGain);
           silentGain.connect(ctx.destination);
+          micNodesRef.current = [src, worklet, silentGain];
           return;
         } catch {
+          if (micGenRef.current !== gen || !session.isConnected()) {
+            stream.getTracks().forEach((t) => t.stop());
+            if (micCtxRef.current === ctx) micCtxRef.current = null;
+            void ctx.close();
+            return;
+          }
           // Fallback cleanly to ScriptProcessor below
         }
       }
@@ -972,8 +1015,11 @@ export function App() {
       src.connect(proc);
       proc.connect(silentGain);
       silentGain.connect(ctx.destination);
+      micNodesRef.current = [src, proc, silentGain];
     } catch {
-      setStatusMsg("Microphone permission unavailable — you can still type messages in the Teammate drawer");
+      if (micGenRef.current === gen) {
+        setStatusMsg("Microphone permission unavailable — you can still type messages in the Teammate drawer");
+      }
     }
   }, []);
 
@@ -1243,6 +1289,14 @@ export function App() {
    */
   const ensureLiveSession = useCallback(
     async (modality: "audio" | "text", requireMic = false): Promise<LiveBoardSession | null> => {
+      // Serialize concurrent connect calls so rapid double-clicks/sends never spawn parallel sessions.
+      if (sessionInFlightRef.current) {
+        try {
+          await sessionInFlightRef.current;
+        } catch {
+          // proceed to check/retry
+        }
+      }
       const targetProvider: ProviderId =
         !requireMic && providerId === "gemini-live-duplex-1" ? "gemini-live-1" : providerId;
 
@@ -1255,15 +1309,16 @@ export function App() {
         return liveSessionRef.current;
       }
 
-      // Close stale or lower-capability session cleanly
-      if (liveSessionRef.current) {
-        await stopMicStreaming();
-        await liveSessionRef.current.disconnect("complete");
-        liveSessionRef.current = null;
-        liveModalityRef.current = null;
-        liveProviderRef.current = null;
-        liveHasMicRef.current = false;
-      }
+      const connectPromise = (async (): Promise<LiveBoardSession | null> => {
+        // Close stale or lower-capability session cleanly
+        if (liveSessionRef.current) {
+          await stopMicStreaming();
+          await liveSessionRef.current.disconnect("complete");
+          liveSessionRef.current = null;
+          liveModalityRef.current = null;
+          liveProviderRef.current = null;
+          liveHasMicRef.current = false;
+        }
 
       const systemInstruction = buildSelfAwarePrompt(modality === "audio");
 
@@ -1430,6 +1485,16 @@ export function App() {
       liveProviderRef.current = targetProvider;
       liveHasMicRef.current = requireMic;
       return session;
+      })();
+
+      sessionInFlightRef.current = connectPromise;
+      try {
+        return await connectPromise;
+      } finally {
+        if (sessionInFlightRef.current === connectPromise) {
+          sessionInFlightRef.current = null;
+        }
+      }
     },
     [attachSessionListeners, buildSelfAwarePrompt, modeId, modularCfg, platform, providerId, startMicPcmStreaming, stopMicStreaming, visionEnabled, voicePrefs]
   );
@@ -1523,6 +1588,11 @@ export function App() {
   }, []);
 
   const commitInlineEdit = () => {
+    if (editingCancelledRef.current) {
+      editingCancelledRef.current = false;
+      setEditing(null);
+      return;
+    }
     if (!editing || !engineRef.current) return;
     engineRef.current.store.updateElement(editing.id, { text: editing.value });
     setEditing(null);
@@ -1554,8 +1624,10 @@ export function App() {
   const handleExportPrintPdf = () => {
     if (!storeRef.current) return;
     const html = exportBoardPrintHtml(storeRef.current);
-    const win = window.open("", "_blank", "noopener,noreferrer");
+    // Avoid `noopener` in features (returns null per spec); null out opener manually instead.
+    const win = window.open("", "_blank");
     if (win) {
+      win.opener = null;
       win.document.write(html);
       win.document.close();
       setStatusMsg("Opened printable study & planning sheet");
@@ -1638,9 +1710,7 @@ export function App() {
     setBoards(registry.list());
     setIsForkMode(false);
     if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("fork");
-      url.searchParams.delete("role");
+      const url = new URL(`${window.location.origin}${window.location.pathname}`);
       url.searchParams.set("room", created.id);
       window.history.replaceState({}, "", url.toString());
     }
@@ -2341,13 +2411,23 @@ export function App() {
         <textarea
           className="inline-editor"
           autoFocus
+          aria-label="Edit element text"
           value={editing.value}
           style={{ left: editing.x, top: editing.y, width: editing.w, height: editing.h }}
+          onFocus={() => {
+            editingCancelledRef.current = false;
+          }}
           onChange={(e) => setEditing({ ...editing, value: e.target.value })}
           onBlur={commitInlineEdit}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setEditing(null);
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") commitInlineEdit();
+            if (e.key === "Escape") {
+              editingCancelledRef.current = true;
+              setEditing(null);
+            }
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              editingCancelledRef.current = false;
+              commitInlineEdit();
+            }
           }}
         />
       )}

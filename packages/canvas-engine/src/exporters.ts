@@ -1,4 +1,12 @@
-import type { BoardAction, BoardElement, BoardMeta, MemoryEntry } from "@inkpair/schema";
+import {
+  BoardElementSchema,
+  BoardMetaSchema,
+  MemoryEntrySchema,
+  type BoardAction,
+  type BoardElement,
+  type BoardMeta,
+  type MemoryEntry
+} from "@inkpair/schema";
 import { exportElementsAsSvg } from "./snapshot.js";
 import { drawBackgroundGrid, drawElement } from "./renderer.js";
 import { BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
@@ -43,10 +51,37 @@ export function importPortableBundle(
   store: BoardStore,
   raw: string | InkpairBundleV1
 ): { importedElements: number; sources?: PortableSourceItem[] } {
-  const bundle = typeof raw === "string" ? (JSON.parse(raw) as InkpairBundleV1) : raw;
-  if (bundle.format !== "inkpair-bundle" || !Array.isArray(bundle.elements)) {
+  const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    (parsed as { format?: unknown }).format !== "inkpair-bundle" ||
+    !Array.isArray((parsed as { elements?: unknown }).elements)
+  ) {
     throw new Error("Invalid .wb bundle format.");
   }
+  const bundleObj = parsed as Record<string, unknown>;
+  const validElements: BoardElement[] = [];
+  for (const rawEl of bundleObj.elements as unknown[]) {
+    const res = BoardElementSchema.safeParse(rawEl);
+    if (!res.success) {
+      throw new Error(`Invalid board element in .wb bundle: ${res.error.issues[0]?.message ?? "schema mismatch"}`);
+    }
+    validElements.push(res.data);
+  }
+  const validMemory: MemoryEntry[] = [];
+  if (Array.isArray(bundleObj.memory)) {
+    for (const rawMem of bundleObj.memory) {
+      const res = MemoryEntrySchema.safeParse(rawMem);
+      if (res.success) validMemory.push(res.data);
+    }
+  }
+  const metaResult = bundleObj.meta ? BoardMetaSchema.partial().safeParse(bundleObj.meta) : null;
+  if (metaResult && !metaResult.success) {
+    throw new Error("Invalid board metadata in .wb bundle.");
+  }
+  const validMeta = metaResult?.success ? metaResult.data : undefined;
+
   store.doc.transact(() => {
     const keys: string[] = [];
     store.elementsMap.forEach((_, k) => keys.push(k));
@@ -56,25 +91,25 @@ export function importPortableBundle(
     store.memoryMap.forEach((_, k) => memKeys.push(k));
     for (const k of memKeys) store.memoryMap.delete(k);
 
-    for (const el of bundle.elements) {
+    for (const el of validElements) {
       store.elementsMap.set(el.id, el);
     }
-    for (const m of bundle.memory ?? []) {
+    for (const m of validMemory) {
       store.memoryMap.set(m.id, m);
     }
-    if (bundle.meta) {
-      store.metaMap.set("title", bundle.meta.title);
-      store.metaMap.set("theme", bundle.meta.theme);
-      store.metaMap.set("gridStyle", bundle.meta.gridStyle);
-      store.metaMap.set("defaultStyle", bundle.meta.defaultStyle);
-      store.metaMap.set("modeId", bundle.meta.modeId);
+    if (validMeta) {
+      if (validMeta.title !== undefined) store.metaMap.set("title", validMeta.title);
+      if (validMeta.theme !== undefined) store.metaMap.set("theme", validMeta.theme);
+      if (validMeta.gridStyle !== undefined) store.metaMap.set("gridStyle", validMeta.gridStyle);
+      if (validMeta.defaultStyle !== undefined) store.metaMap.set("defaultStyle", validMeta.defaultStyle);
+      if (validMeta.modeId !== undefined) store.metaMap.set("modeId", validMeta.modeId);
       store.metaMap.set("updatedAt", Date.now());
     }
   }, HUMAN_ORIGIN);
 
   return {
-    importedElements: bundle.elements.length,
-    ...(Array.isArray(bundle.sources) ? { sources: bundle.sources } : {})
+    importedElements: validElements.length,
+    ...(Array.isArray(bundleObj.sources) ? { sources: bundleObj.sources as PortableSourceItem[] } : {})
   };
 }
 

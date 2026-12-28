@@ -497,10 +497,14 @@ export class ActionQueue {
         const animateTask = async () => {
           try {
             if (turnEpoch < this.currentEpoch) return;
+            const latest = this.reservedElements.get(el.id);
+            if (!latest) return;
             const livePalette = THEME_PALETTES[store.getMeta().theme];
-            this.engine.smoothEnsureVisible(el);
-            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, el.x + 8, el.y, "Drawing");
-            await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+            this.engine.smoothEnsureVisible(latest);
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, latest.x + 8, latest.y, "Drawing");
+            const current = this.reservedElements.get(el.id);
+            if (!current || turnEpoch < this.currentEpoch) return;
+            await this.animateAndCommit(current, turnEpoch, estimateNaturalDrawDuration(current, action.durationMs), origin, actorPeerId);
           } finally {
             this.reservedElements.delete(el.id);
           }
@@ -659,13 +663,22 @@ export class ActionQueue {
           return { ok: true, elementId: el.id };
         }
 
+        this.reservedElements.set(el.id, el);
         const start = pts[0]!;
         const animateTask = async () => {
-          if (turnEpoch < this.currentEpoch) return;
-          const livePalette = THEME_PALETTES[store.getMeta().theme];
-          this.engine.smoothEnsureVisible(el);
-          await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, start.x, start.y, "Connecting");
-          await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+          try {
+            if (turnEpoch < this.currentEpoch) return;
+            const latest = this.reservedElements.get(el.id);
+            if (!latest) return;
+            const livePalette = THEME_PALETTES[store.getMeta().theme];
+            this.engine.smoothEnsureVisible(latest);
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, livePalette.aiAccent, start.x, start.y, "Connecting");
+            const current = this.reservedElements.get(el.id);
+            if (!current || turnEpoch < this.currentEpoch) return;
+            await this.animateAndCommit(current, turnEpoch, estimateNaturalDrawDuration(current, action.durationMs), origin, actorPeerId);
+          } finally {
+            this.reservedElements.delete(el.id);
+          }
         };
         if (nonBlockingDraw) {
           this.scheduleVisualDraw(animateTask);
@@ -710,11 +723,25 @@ export class ActionQueue {
           createdAt: now,
           updatedAt: now
         };
+        if (typeof requestAnimationFrame === "undefined") {
+          store.upsertElement(el, origin, "collaborator");
+          return { ok: true, elementId: el.id };
+        }
+        this.reservedElements.set(el.id, el);
         const firstPt = action.points[0]!;
         const task = async () => {
-          this.engine.smoothEnsureVisible(el);
-          await this.glideCursorToStart(actorPeerId, actorName, actorKind, action.strokeColor, firstPt.x, firstPt.y, "Sketching");
-          await this.animateAndCommit(el, turnEpoch, estimateNaturalDrawDuration(el, action.durationMs), origin, actorPeerId);
+          try {
+            if (turnEpoch < this.currentEpoch) return;
+            const latest = this.reservedElements.get(el.id);
+            if (!latest) return;
+            this.engine.smoothEnsureVisible(latest);
+            await this.glideCursorToStart(actorPeerId, actorName, actorKind, action.strokeColor, firstPt.x, firstPt.y, "Sketching");
+            const current = this.reservedElements.get(el.id);
+            if (!current || turnEpoch < this.currentEpoch) return;
+            await this.animateAndCommit(current, turnEpoch, estimateNaturalDrawDuration(current, action.durationMs), origin, actorPeerId);
+          } finally {
+            this.reservedElements.delete(el.id);
+          }
         };
         this.hooks.onActionExecuted?.({ label: "Sketched freehand mark", elementId: el.id, type: action.type });
         if (nonBlockingDraw) this.scheduleVisualDraw(task);
@@ -864,8 +891,8 @@ export class ActionQueue {
       }
 
       case "element.erase": {
-        this.reservedElements.delete(action.id);
-        const ok = store.deleteElement(action.id, origin, "collaborator");
+        const hadReserved = this.reservedElements.delete(action.id);
+        const ok = store.deleteElement(action.id, origin, "collaborator") || hadReserved;
         if (ok) this.hooks.onActionExecuted?.({ label: `Erased ${action.id}${action.reason ? ` (${action.reason})` : ""}`, type: action.type });
         return { ok, error: ok ? undefined : "Element locked, human-owned, or missing" };
       }
@@ -1138,11 +1165,13 @@ export class ActionQueue {
                 this.reservedElements.delete(el.id);
                 continue;
               }
+              const latestBefore = this.reservedElements.get(el.id);
+              if (!latestBefore) continue;
               // Brisk human beat pause & lightweight speech-caption sync (never stalls the pen!)
               if (idx > 0) {
-                const isMajorNode = el.type !== "arrow" && el.type !== "line";
+                const isMajorNode = latestBefore.type !== "arrow" && latestBefore.type !== "line";
                 await this.waitForSpeechBeat(
-                  isMajorNode ? el.text : undefined,
+                  isMajorNode ? latestBefore.text : undefined,
                   turnEpoch,
                   isMajorNode ? 45 : 18,
                   isMajorNode ? 240 : 45
@@ -1152,8 +1181,10 @@ export class ActionQueue {
                   continue;
                 }
               }
-              const startX = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.x ?? el.x : el.x + 8;
-              const startY = el.type === "arrow" || el.type === "line" ? el.points?.[0]?.y ?? el.y : el.y;
+              const latest = this.reservedElements.get(el.id);
+              if (!latest) continue;
+              const startX = latest.type === "arrow" || latest.type === "line" ? latest.points?.[0]?.x ?? latest.x : latest.x + 8;
+              const startY = latest.type === "arrow" || latest.type === "line" ? latest.points?.[0]?.y ?? latest.y : latest.y;
               const livePalette = THEME_PALETTES[store.getMeta().theme];
               await this.glideCursorToStart(
                 actorPeerId,
@@ -1162,13 +1193,18 @@ export class ActionQueue {
                 livePalette.aiAccent,
                 startX,
                 startY,
-                el.type === "frame" ? "Framing" : el.type === "arrow" ? "Connecting" : el.type === "text" ? "Writing" : "Drawing"
+                latest.type === "frame" ? "Framing" : latest.type === "arrow" ? "Connecting" : latest.type === "text" ? "Writing" : "Drawing"
               );
-              const baseDur = estimateNaturalDrawDuration(el, action.durationMs);
-              const dur = el.type === "arrow" || el.type === "line"
+              const current = this.reservedElements.get(el.id);
+              if (!current || turnEpoch < this.currentEpoch) {
+                this.reservedElements.delete(el.id);
+                continue;
+              }
+              const baseDur = estimateNaturalDrawDuration(current, action.durationMs);
+              const dur = current.type === "arrow" || current.type === "line"
                 ? Math.min(210, Math.max(110, Math.round(baseDur * 0.52)))
                 : Math.min(340, Math.max(170, Math.round(baseDur * 0.62)));
-              await this.animateAndCommit(el, turnEpoch, dur, origin, actorPeerId);
+              await this.animateAndCommit(current, turnEpoch, dur, origin, actorPeerId);
               this.reservedElements.delete(el.id);
             }
           } finally {

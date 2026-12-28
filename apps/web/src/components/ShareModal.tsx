@@ -51,10 +51,8 @@ export function ShareModal({
   }, [open]);
 
   const buildLink = (mode?: "viewer" | "fork") => {
-    const url = new URL(window.location.href);
+    const url = new URL(`${window.location.origin}${window.location.pathname}`);
     url.searchParams.set("room", roomId);
-    url.searchParams.delete("role");
-    url.searchParams.delete("fork");
     if (mode === "viewer") url.searchParams.set("role", "viewer");
     if (mode === "fork") {
       url.searchParams.set("role", "viewer");

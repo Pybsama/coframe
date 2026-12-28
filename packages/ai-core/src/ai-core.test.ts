@@ -363,4 +363,45 @@ describe("@inkpair/ai-core", () => {
     });
     expect(ordered.map((e) => e.id)).toEqual(["title", "n_a", "n_b", "e_ab", "n_c", "e_bc", "fr_1"]);
   });
+
+  it("preserves updates/moves/erases against queued reservedElements and reserves edge.connect", async () => {
+    const store = new BoardStore("test-reserved-race", false);
+    const engine = new CanvasEngine(store);
+    const queue = new ActionQueue(engine);
+
+    // Enable non-headless reservedElements path with a minimal rAF stub & animator ticking
+    const prevRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 5)) as typeof requestAnimationFrame;
+    const tickTimer = setInterval(() => {
+      engine.animator.tick(performance.now() + 2000, 16);
+    }, 10);
+    try {
+      const n1 = await queue.enqueueAndAwait(mapToolCallToAction("node_create", { id: "r_a", text: "Initial" })!);
+      const n2 = await queue.enqueueAndAwait(mapToolCallToAction("node_create", { id: "r_b", text: "Target" })!);
+      const n3 = await queue.enqueueAndAwait(mapToolCallToAction("node_create", { id: "r_c", text: "Temporary" })!);
+      expect(n1.ok && n2.ok && n3.ok).toBe(true);
+
+      // Update r_a, reserve edge r_e1, and erase r_c while still in reservedElements
+      const upd = await queue.enqueueAndAwait(mapToolCallToAction("node_update", { id: "r_a", text: "Updated" })!);
+      const edge = await queue.enqueueAndAwait(mapToolCallToAction("edge_connect", { id: "r_e1", fromId: "r_a", toId: "r_b" })!);
+      const erased = await queue.enqueueAndAwait(mapToolCallToAction("element_erase", { id: "r_c" })!);
+      expect(upd.ok).toBe(true);
+      expect(edge.ok).toBe(true);
+      expect(erased.ok).toBe(true);
+
+      // Wait until the background drawChain drains & ticks complete
+      for (let i = 0; i < 60; i++) {
+        engine.animator.tick(performance.now() + 10_000, 16);
+        if (store.getElement("r_a") && store.getElement("r_e1")) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(store.getElement("r_a")?.text).toBe("Updated");
+      expect(store.getElement("r_e1")).toBeDefined();
+      expect(store.getElement("r_c")).toBeUndefined();
+    } finally {
+      clearInterval(tickTimer);
+      globalThis.requestAnimationFrame = prevRaf;
+      store.destroy();
+    }
+  });
 });

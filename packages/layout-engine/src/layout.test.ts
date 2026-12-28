@@ -304,4 +304,14 @@ describe("@inkpair/layout-engine", () => {
     const p2 = res.movedNodes.find((m) => m.id === "n2")!;
     expect(p1.y).toBeLessThan(p2.y);
   });
+
+  it("handles empty nodes safely in mindmap layout", () => {
+    const res = buildDiagramLayout(
+      { layout: "mindmap", nodes: [], edges: [] },
+      [],
+      { x: 0, y: 0, w: 1200, h: 800 }
+    );
+    expect(res.nodes).toEqual([]);
+    expect(res.edges).toEqual([]);
+  });
 });

@@ -400,4 +400,85 @@ describe("@inkpair/canvas-engine", () => {
     expect(study).toContain("## Core Ideas");
     store.destroy();
   });
+
+  it("rejects malformed .wb bundles and sanitizes non-finite SVG attributes", async () => {
+    const { importPortableBundle } = await import("./exporters.js");
+    const { exportElementsAsSvg } = await import("./snapshot.js");
+    const store = new BoardStore("test-wb-validate", false);
+
+    expect(() =>
+      importPortableBundle(
+        store,
+        JSON.stringify({
+          format: "inkpair-bundle",
+          version: 1,
+          exportedAt: Date.now(),
+          meta: { title: "Bad" },
+          elements: [{ id: "bad", type: "rect", strokeWidth: '2" onload="alert(1)' }],
+          memory: []
+        })
+      )
+    ).toThrow(/Invalid board element/);
+
+    const svg = exportElementsAsSvg(
+      [
+        {
+          id: "x1",
+          type: "rect",
+          x: Number.NaN,
+          y: '0" onload="alert(1)' as unknown as number,
+          w: 120,
+          h: 60,
+          rotation: 0,
+          zIndex: 1,
+          layer: "committed",
+          style: "crisp",
+          seed: 1,
+          strokeColor: "#00696D",
+          fillColor: "#FFFFFF",
+          strokeWidth: '2" /><script>alert(1)</script><rect a="' as unknown as number,
+          strokeDash: "solid",
+          opacity: 1,
+          locked: false,
+          tags: [],
+          author: { kind: "human", peerId: "u", displayName: "You" },
+          fontSize: 14,
+          textAlign: "left",
+          startArrow: "none",
+          endArrow: "arrow",
+          text: "Safe",
+          createdAt: 0,
+          updatedAt: 0
+        }
+      ],
+      "vellum"
+    );
+    expect(svg).not.toContain("<script>");
+    expect(svg).not.toContain("onload=");
+    expect(svg).not.toContain("NaN");
+    store.destroy();
+  });
+
+  it("guards animator durations against NaN/Infinity/zero and ignores empty lasers", () => {
+    const anim = new AnimationController();
+    anim.addLaser([], "#BA1A1A", Number.NaN, 0);
+    expect(anim.lasers.length).toBe(0);
+
+    anim.addRing(10, 10, 20, 20, "#00696D", Number.NaN, "NaN", 0);
+    anim.addEmphasis("check", { x: 0, y: 0, w: 40, h: 40 }, "#1F6E43", Number.POSITIVE_INFINITY, "Inf", 0);
+    anim.addEdgeWalk([{ x: 0, y: 0 }, { x: 50, y: 0 }], "#00696D", 0, "Zero", 0);
+    anim.setSpotlight(["n1"], "#00696D", Number.NaN, "Bad", 0);
+
+    expect(Number.isFinite(anim.rings[0]!.durationMs)).toBe(true);
+    expect(Number.isFinite(anim.emphasisMarks[0]!.durationMs)).toBe(true);
+    expect(Number.isFinite(anim.edgeWalks[0]!.durationMs)).toBe(true);
+    expect(Number.isFinite(anim.spotlight!.durationMs)).toBe(true);
+
+    // Must expire cleanly instead of spinning rAF forever
+    anim.tick(5000, 16);
+    expect(anim.rings.length).toBe(0);
+    expect(anim.emphasisMarks.length).toBe(0);
+    expect(anim.edgeWalks.length).toBe(0);
+    expect(anim.spotlight).toBeNull();
+  });
 });
