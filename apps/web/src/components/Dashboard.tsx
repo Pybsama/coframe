@@ -22,6 +22,7 @@ import type { ModularPipelineConfig } from "@coframe/providers";
 import type { BoardTemplateId, BoardTheme, GridStyle, ModeId, ProviderId, RenderStyle } from "@coframe/schema";
 import { ProviderSettingsView, type LiveVoicePrefs } from "./ProviderSettingsView";
 import { BrandMark } from "./BrandMark";
+import { TemplatePreview } from "./TemplatePreview";
 import type { AiEtiquette } from "./SettingsModal";
 
 export type DashboardTab = "boards" | "keys" | "mcp" | "settings";
@@ -223,6 +224,7 @@ export function Dashboard({
                     className="dash-template-card"
                     onClick={() => onCreateBoard(tpl.id === "blank" ? "Untitled Board" : tpl.title, tpl.modeId, tpl.id)}
                   >
+                    <TemplatePreview template={tpl.id} />
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <strong>{tpl.title}</strong>
                       <span className="status-pill byok">{BUILTIN_MODE_PACKS[tpl.modeId].name}</span>
