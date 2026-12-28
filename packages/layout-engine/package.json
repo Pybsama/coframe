@@ -1,6 +1,6 @@
 {
-  "name": "@coframe/layout-engine",
-  "version": "0.1.0",
+  "name": "@inkpair/layout-engine",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -15,6 +15,6 @@
     "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\""
   },
   "dependencies": {
-    "@coframe/schema": "workspace:*"
+    "@inkpair/schema": "workspace:*"
   }
 }

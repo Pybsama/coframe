@@ -1,4 +1,4 @@
-import type { BoardElement, BoardTheme, GridStyle } from "@coframe/schema";
+import type { BoardElement, BoardTheme, GridStyle } from "@inkpair/schema";
 import { drawBackgroundGrid, drawElement, type CameraState } from "./renderer.js";
 import { formatMathText, getCodeTokenColor, parseMarkdownTable, tokenizeCodeLine } from "./rich-render.js";
 import { THEME_PALETTES } from "./themes.js";

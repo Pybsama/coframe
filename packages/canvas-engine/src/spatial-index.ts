@@ -1,6 +1,6 @@
 import RBush from "rbush";
-import type { BoardElement } from "@coframe/schema";
-import type { Rect } from "@coframe/layout-engine";
+import type { BoardElement } from "@inkpair/schema";
+import type { Rect } from "@inkpair/layout-engine";
 
 interface SpatialItem {
   minX: number;

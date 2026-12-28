@@ -1,5 +1,5 @@
-import { COFRAME_TOOL_DECLARATIONS, mapToolCallToAction } from "@coframe/ai-core";
-import type { BoardAction, RoomRole, SceneGraph } from "@coframe/schema";
+import { INKPAIR_TOOL_DECLARATIONS, mapToolCallToAction } from "@inkpair/ai-core";
+import type { BoardAction, RoomRole, SceneGraph } from "@inkpair/schema";
 
 export interface McpToolDefinition {
   name: string;
@@ -14,8 +14,8 @@ export interface McpToolDefinition {
 
 const OVERRIDDEN_MCP_NAMES = new Set(["proposal_commit", "proposal_discard", "element_erase"]);
 
-export const COFRAME_MCP_TOOLS: McpToolDefinition[] = [
-  ...COFRAME_TOOL_DECLARATIONS.filter((t) => !OVERRIDDEN_MCP_NAMES.has(t.name)).map((t) => ({
+export const INKPAIR_MCP_TOOLS: McpToolDefinition[] = [
+  ...INKPAIR_TOOL_DECLARATIONS.filter((t) => !OVERRIDDEN_MCP_NAMES.has(t.name)).map((t) => ({
     name: t.name,
     description: t.description,
     inputSchema: t.parameters as unknown as Record<string, unknown>,
@@ -98,7 +98,7 @@ export async function handleMcpRpc(
       id,
       result: {
         protocolVersion: "2026-07-28",
-        serverInfo: { name: "coframe-mcp", version: "0.3.0" },
+        serverInfo: { name: "inkpair-mcp", version: "0.3.0" },
         capabilities: { tools: {} }
       }
     };
@@ -112,7 +112,7 @@ export async function handleMcpRpc(
     return {
       jsonrpc: "2.0",
       id,
-      result: { tools: COFRAME_MCP_TOOLS }
+      result: { tools: INKPAIR_MCP_TOOLS }
     };
   }
 
@@ -153,7 +153,7 @@ export async function handleMcpRpc(
         id,
         result: {
           isError: true,
-          content: [{ type: "text", text: `Unknown Coframe MCP tool: ${toolName}` }]
+          content: [{ type: "text", text: `Unknown Inkpair MCP tool: ${toolName}` }]
         }
       };
     }

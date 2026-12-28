@@ -40,10 +40,11 @@ import {
 } from "lucide-react";
 import {
   ActionQueue,
+  INKPAIR_AI_PEER_ID,
   PCM_CAPTURE_WORKLET_CODE,
   PcmPlaybackQueue,
   WhiteboardSfx,
-  buildCoframeSystemContext,
+  buildInkpairSystemContext,
   buildSourcesSummary,
   computeRmsLevel,
   diffSceneGraphs,
@@ -54,7 +55,7 @@ import {
   searchSources,
   type LiveBoardSession,
   type SourceItem
-} from "@coframe/ai-core";
+} from "@inkpair/ai-core";
 import {
   BoardRegistry,
   BoardStore,
@@ -71,16 +72,16 @@ import {
   parseExcalidrawToElements,
   type BoardListEntry,
   type ToolId
-} from "@coframe/canvas-engine";
+} from "@inkpair/canvas-engine";
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS, seedBoardTemplate } from "@coframe/mode-packs";
-import { createWebPlatformBridge } from "@coframe/platform";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS, seedBoardTemplate } from "@inkpair/mode-packs";
+import { createWebPlatformBridge } from "@inkpair/platform";
 import {
   GeminiLiveSession,
   ModularPipelineSession,
   OpenAIRealtimeSession,
   type ModularPipelineConfig
-} from "@coframe/providers";
+} from "@inkpair/providers";
 import type {
   BoardAction,
   BoardElement,
@@ -93,7 +94,7 @@ import type {
   ProviderId,
   RenderStyle,
   SceneGraph
-} from "@coframe/schema";
+} from "@inkpair/schema";
 import { BoardsModal } from "./components/BoardsModal";
 import { BrandMark } from "./components/BrandMark";
 import { CommandPalette, type CommandPaletteItem } from "./components/CommandPalette";
@@ -135,7 +136,7 @@ function getInitialBoardId(): string {
   return param ? param.replace(/[^a-zA-Z0-9_-]/g, "") : "main";
 }
 
-const PREFS_KEY = "coframe.prefs.v1";
+const PREFS_KEY = "inkpair.prefs.v1";
 const PEER_COLORS = ["#6E2517", "#00696D", "#1F6E43", "#8A5300", "#4A4E69", "#9B2226"];
 function getUrlRole(): "viewer" | "owner" {
   if (typeof window === "undefined") return "owner";
@@ -467,28 +468,28 @@ export function App() {
         sfxRef.current?.setMarkerVelocity(speedPxPerSec, penDown);
       },
       onOverlayTick: () => {
-        let cur = engine.animator.cursors.get("coframe-ai");
+        let cur = engine.animator.cursors.get(INKPAIR_AI_PEER_ID);
         if (!cur && aiBusyRef.current) {
           const vb = engine.getViewportWorldRect();
-          engine.animator.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", vb.x + vb.w * 0.62, vb.y + vb.h * 0.44, "Thinking…");
-          engine.animator.setCursorActivity("coframe-ai", "thinking", "Thinking…", 0);
-          cur = engine.animator.cursors.get("coframe-ai");
+          engine.animator.moveCursor(INKPAIR_AI_PEER_ID, "Inkpair AI", "ai", "#00696D", vb.x + vb.w * 0.62, vb.y + vb.h * 0.44, "Thinking…");
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "thinking", "Thinking…", 0);
+          cur = engine.animator.cursors.get(INKPAIR_AI_PEER_ID);
         }
         if (!cur) return;
         const modularSpeaking =
           liveSessionRef.current instanceof ModularPipelineSession && liveSessionRef.current.isSpeaking();
         const nativePlaying = Boolean(playbackRef.current?.isPlaying());
         if (cur.penDown || engine.animator.strokes.length > 0) {
-          engine.animator.setCursorActivity("coframe-ai", "drawing", undefined, 0);
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "drawing", undefined, 0);
         } else if (nativePlaying || modularSpeaking) {
           const level = nativePlaying ? playbackRef.current!.getOutputLevel() : 0.42;
-          engine.animator.setCursorActivity("coframe-ai", "speaking", "Speaking", level);
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "speaking", "Speaking", level);
         } else if (aiBusyRef.current) {
-          engine.animator.setCursorActivity("coframe-ai", "thinking", "Thinking…", 0);
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "thinking", "Thinking…", 0);
         } else if (liveActiveRef.current) {
-          engine.animator.setCursorActivity("coframe-ai", "listening", "Listening", 0);
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "listening", "Listening", 0);
         } else if (cur.activity && cur.activity !== "idle") {
-          engine.animator.setCursorActivity("coframe-ai", "idle", undefined, 0);
+          engine.animator.setCursorActivity(INKPAIR_AI_PEER_ID, "idle", undefined, 0);
         }
       },
       onPenInterrupt: () => {
@@ -533,7 +534,7 @@ export function App() {
 
     const queue = new ActionQueue(engine, {
       onCaption: (text, source) => pushCaption(`cap_${Date.now()}`, source, text, true),
-      isSpeaking: () => engine.animator.cursors.get("ai_coframe")?.activity === "speaking",
+      isSpeaking: () => engine.animator.cursors.get(INKPAIR_AI_PEER_ID)?.activity === "speaking",
       onWaitingForUser: (prompt) => {
         sfxRef.current?.playTurnChime();
         setWaitingPrompt(prompt);
@@ -543,7 +544,7 @@ export function App() {
         setStatusMsg(`Checkpoint saved: ${t}`);
       },
       onError: (msg) => {
-        console.error("[coframe] ActionQueue error:", msg);
+        console.error("[inkpair] ActionQueue error:", msg);
         setStatusMsg(`Board draw error: ${msg}`);
         setTrace((prev) => [
           ...prev.slice(-24),
@@ -951,7 +952,7 @@ export function App() {
           const url = URL.createObjectURL(blob);
           workletUrlRef.current = url;
           await ctx.audioWorklet.addModule(url);
-          const worklet = new AudioWorkletNode(ctx, "coframe-pcm-capture");
+          const worklet = new AudioWorkletNode(ctx, "inkpair-pcm-capture");
           const silentGain = ctx.createGain();
           silentGain.gain.value = 0;
           worklet.port.onmessage = (ev: MessageEvent<Float32Array>) => handlePcmFrame(ev.data);
@@ -1021,7 +1022,7 @@ export function App() {
         ? `selected=${JSON.stringify(deictic.selectedIds)} hover=${deictic.pointerHoverId ?? "none"} circled=${JSON.stringify(deictic.laserCircledIds)} recentHumanStroke=${JSON.stringify(deictic.recentHumanStrokeBBox ?? null)}`
         : undefined;
 
-      return buildCoframeSystemContext(BUILTIN_MODE_PACKS[modeId].systemPrompt, {
+      return buildInkpairSystemContext(BUILTIN_MODE_PACKS[modeId].systemPrompt, {
         platform: platform.kind,
         roomId: activeBoardId,
         boardTitle: title,
@@ -1151,8 +1152,8 @@ export function App() {
                           : null;
                 const searchKey = keyName ? await platform.secrets.get(keyName) : null;
                 const headers: Record<string, string> = { "Content-Type": "application/json" };
-                headers["X-Coframe-Search-Provider"] = searchKey ? chosen : "free";
-                if (searchKey) headers["X-Coframe-Search-Key"] = searchKey;
+                headers["X-Inkpair-Search-Provider"] = searchKey ? chosen : "free";
+                if (searchKey) headers["X-Inkpair-Search-Key"] = searchKey;
                 const res = await fetch("/api/search", {
                   method: "POST",
                   headers,
@@ -1174,12 +1175,12 @@ export function App() {
               }
             })();
           } else {
-            console.debug("[coframe] tool_call:", ev.name, ev.args);
+            console.debug("[inkpair] tool_call:", ev.name, ev.args);
             const action = mapToolCallToAction(ev.name, ev.args);
             if (action && queueRef.current) {
               void queueRef.current.enqueueAndAwait(action).then((res) => {
                 if (!res.ok) {
-                  console.warn("[coframe] tool_call failed:", ev.name, res.error);
+                  console.warn("[inkpair] tool_call failed:", ev.name, res.error);
                   setTrace((prev) => [
                     ...prev.slice(-24),
                     { id: `tr_${Date.now()}`, label: `⚠ ${ev.name}: ${res.error ?? "failed"}`, timestamp: Date.now() }
@@ -1205,7 +1206,7 @@ export function App() {
                 void session.sendToolResult(ev.callId, ev.name, payload, false);
               });
             } else {
-              console.warn("[coframe] unknown/invalid tool_call:", ev.name, ev.args);
+              console.warn("[inkpair] unknown/invalid tool_call:", ev.name, ev.args);
               setTrace((prev) => [
                 ...prev.slice(-24),
                 { id: `tr_${Date.now()}`, label: `⚠ Invalid tool: ${ev.name}`, timestamp: Date.now() }
@@ -1287,7 +1288,7 @@ export function App() {
         let ephemeralToken: string | undefined;
         try {
           const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (openaiKey) headers["X-Coframe-Provider-Key"] = openaiKey;
+          if (openaiKey) headers["X-Inkpair-Provider-Key"] = openaiKey;
           const res = await fetch("/api/live/openai/session", {
             method: "POST",
             headers,
@@ -1349,7 +1350,7 @@ export function App() {
       if (!preferDirectBidi) {
         try {
           const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (geminiKey) headers["X-Coframe-Provider-Key"] = geminiKey;
+          if (geminiKey) headers["X-Inkpair-Provider-Key"] = geminiKey;
           const res = await fetch("/api/live/gemini/session", {
             method: "POST",
             headers,
@@ -1531,14 +1532,14 @@ export function App() {
     const sg = engineRef.current?.store.toSceneGraph();
     if (!sg) return;
     const md = exportToMarkdown(engineRef.current!.store);
-    const text = `Coframe Board Pack (${sg.title})\nReply with JSON array of Coframe BoardAction items or Mermaid flowchart:\n\n${md}\n\n${JSON.stringify(sg, null, 2)}`;
+    const text = `Inkpair Board Pack (${sg.title})\nReply with JSON array of Inkpair BoardAction items or Mermaid flowchart:\n\n${md}\n\n${JSON.stringify(sg, null, 2)}`;
     await navigator.clipboard.writeText(text);
   };
 
   const handleExportSvg = () => {
     const els = engineRef.current?.store.getElements() ?? [];
     const svg = exportElementsAsSvg(els, theme);
-    downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.svg`, svg, "image/svg+xml;charset=utf-8");
+    downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}.svg`, svg, "image/svg+xml;charset=utf-8");
     setStatusMsg("Exported theme-aware SVG");
   };
 
@@ -1546,7 +1547,7 @@ export function App() {
     if (!storeRef.current) return;
     const bytes = await exportBoardPngBytes(storeRef.current, 2, onlyIds);
     const suffix = onlyIds && onlyIds.length > 0 ? "-selection" : "";
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}${suffix}.png`, bytes);
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}${suffix}.png`, bytes);
     setStatusMsg(onlyIds && onlyIds.length > 0 ? "Exported selected elements as 2× PNG" : "Exported 2× PNG");
   };
 
@@ -1559,7 +1560,7 @@ export function App() {
       win.document.close();
       setStatusMsg("Opened printable study & planning sheet");
     } else {
-      downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-sheet.html`, html, "text/html;charset=utf-8");
+      downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}-sheet.html`, html, "text/html;charset=utf-8");
       setStatusMsg("Downloaded printable HTML sheet");
     }
   };
@@ -1567,21 +1568,21 @@ export function App() {
   const handleExportMarkdown = () => {
     if (!storeRef.current) return;
     const md = exportToMarkdown(storeRef.current);
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.md`, new TextEncoder().encode(md));
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}.md`, new TextEncoder().encode(md));
     setStatusMsg("Exported Markdown / ADR + Mermaid");
   };
 
   const handleExportAdr = () => {
     if (!storeRef.current) return;
     const md = exportBoardAsAdr(storeRef.current);
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-adr.md`, new TextEncoder().encode(md));
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}-adr.md`, new TextEncoder().encode(md));
     setStatusMsg("Exported Architecture Decision Record (ADR)");
   };
 
   const handleExportStudySheet = () => {
     if (!storeRef.current) return;
     const md = exportBoardAsStudySheet(storeRef.current);
-    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}-study-sheet.md`, new TextEncoder().encode(md));
+    void platform.files.saveBundle(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}-study-sheet.md`, new TextEncoder().encode(md));
     setStatusMsg("Exported Student Study Sheet (.md)");
   };
 
@@ -1693,7 +1694,7 @@ export function App() {
     if (!storeRef.current) return;
     const bundle = exportPortableBundle(storeRef.current, sources);
     void platform.files.saveBundle(
-      `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "coframe"}.wb`,
+      `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "inkpair"}.wb`,
       new TextEncoder().encode(JSON.stringify(bundle, null, 2))
     );
     setStatusMsg(sources.length > 0 ? `Exported .wb bundle (with ${sources.length} source(s))` : "Exported portable .wb bundle");
@@ -1757,7 +1758,7 @@ export function App() {
     registry.update(activeBoardId, { title: "Untitled Board" });
     setCaptions([]);
     setWaitingPrompt(null);
-    engineRef.current?.animator.removeCursor("coframe-ai");
+    engineRef.current?.animator.removeCursor(INKPAIR_AI_PEER_ID);
     engineRef.current?.fitElements(undefined, 90);
     setSettingsOpen(false);
     setStatusMsg("Board cleared");
@@ -1891,7 +1892,7 @@ export function App() {
       }}
       onDrop={(e) => void handleCanvasDrop(e)}
     >
-      <div ref={mountRef} className="canvas-mount" aria-label="Coframe infinite whiteboard canvas" />
+      <div ref={mountRef} className="canvas-mount" aria-label="Inkpair infinite whiteboard canvas" />
       <audio ref={audioElRef} autoPlay hidden />
       <input
         ref={imageInputRef}
@@ -2395,7 +2396,7 @@ export function App() {
                     title={linkedIds.length > 0 ? `Click to highlight ${linkedIds.length} drawing(s) from this moment` : undefined}
                   >
                     <span className={`caption-source ${c.source}`}>
-                      {c.source === "user" ? "You" : "Coframe AI"}
+                      {c.source === "user" ? "You" : "Inkpair AI"}
                     </span>
                     <span className="caption-text">
                       {c.text}

@@ -15,11 +15,11 @@ import {
   Trash2,
   Upload
 } from "lucide-react";
-import type { BoardListEntry } from "@coframe/canvas-engine";
-import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
-import type { PlatformBridge } from "@coframe/platform";
-import type { ModularPipelineConfig } from "@coframe/providers";
-import type { BoardTemplateId, BoardTheme, GridStyle, ModeId, ProviderId, RenderStyle } from "@coframe/schema";
+import type { BoardListEntry } from "@inkpair/canvas-engine";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@inkpair/mode-packs";
+import type { PlatformBridge } from "@inkpair/platform";
+import type { ModularPipelineConfig } from "@inkpair/providers";
+import type { BoardTemplateId, BoardTheme, GridStyle, ModeId, ProviderId, RenderStyle } from "@inkpair/schema";
 import { ProviderSettingsView, type LiveVoicePrefs } from "./ProviderSettingsView";
 import { BrandMark } from "./BrandMark";
 import { TemplatePreview } from "./TemplatePreview";
@@ -121,7 +121,7 @@ export function Dashboard({
         <div className="dash-brand">
           <BrandMark size={34} />
           <div>
-            <div style={{ fontFamily: "var(--font-ui)", fontWeight: 700, fontSize: 15 }}>Coframe</div>
+            <div style={{ fontFamily: "var(--font-ui)", fontWeight: 700, fontSize: 15 }}>Inkpair</div>
             <div style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>Voice AI Studio</div>
           </div>
         </div>
@@ -382,7 +382,7 @@ export function Dashboard({
               <div>
                 <h1 className="dash-title">MCP &amp; Connected Apps</h1>
                 <p className="dash-sub">
-                  Plug Claude Code, Codex, Cursor, Claude Web, Gemini Web, or ChatGPT Web into any Coframe room.
+                  Plug Claude Code, Codex, Cursor, Claude Web, Gemini Web, or ChatGPT Web into any Inkpair room.
                 </p>
               </div>
             </div>

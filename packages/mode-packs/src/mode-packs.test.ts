@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BoardStore } from "@coframe/canvas-engine";
+import { BoardStore } from "@inkpair/canvas-engine";
 import { BUILTIN_MODE_PACKS, parseModePackJson, seedBoardTemplate } from "./index.js";
 
-describe("@coframe/mode-packs", () => {
+describe("@inkpair/mode-packs", () => {
   it("validates custom mode pack JSON and seeds templates cleanly", () => {
     const parsed = parseModePackJson(JSON.stringify(BUILTIN_MODE_PACKS.tutor));
     expect(parsed.id).toBe("tutor");

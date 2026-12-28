@@ -4,7 +4,7 @@ interface BrandMarkProps {
 }
 
 /**
- * Official Coframe architectural drafting mark:
+ * Official Inkpair architectural drafting mark:
  * Deep Terracotta frame + Sunlit Vellum open canvas "C" + live Teal AI spark node.
  */
 export function BrandMark({ size = 28, className }: BrandMarkProps) {
@@ -19,13 +19,13 @@ export function BrandMark({ size = 28, className }: BrandMarkProps) {
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id="coframe-mark-bg" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id="inkpair-mark-bg" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#8C3B2B" />
           <stop offset="60%" stopColor="#6E2517" />
           <stop offset="100%" stopColor="#531A10" />
         </linearGradient>
       </defs>
-      <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#coframe-mark-bg)" />
+      <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#inkpair-mark-bg)" />
       <rect
         x="5"
         y="5"

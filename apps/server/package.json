@@ -1,6 +1,6 @@
 {
-  "name": "@coframe/server",
-  "version": "0.3.0",
+  "name": "@inkpair/server",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -11,11 +11,11 @@
     "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\""
   },
   "dependencies": {
-    "@coframe/ai-core": "workspace:*",
-    "@coframe/canvas-engine": "workspace:*",
-    "@coframe/layout-engine": "workspace:*",
-    "@coframe/mcp-server": "workspace:*",
-    "@coframe/schema": "workspace:*",
+    "@inkpair/ai-core": "workspace:*",
+    "@inkpair/canvas-engine": "workspace:*",
+    "@inkpair/layout-engine": "workspace:*",
+    "@inkpair/mcp-server": "workspace:*",
+    "@inkpair/schema": "workspace:*",
     "@hocuspocus/server": "^2.15.2",
     "@hono/node-server": "^1.14.0",
     "hono": "^4.7.10",

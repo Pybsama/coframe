@@ -1,6 +1,6 @@
 {
-  "name": "@coframe/schema",
-  "version": "0.1.0",
+  "name": "@inkpair/schema",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {

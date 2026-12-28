@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canRoleMutateElement, type BoardAction, type SceneGraph } from "@coframe/schema";
+import { canRoleMutateElement, type BoardAction, type SceneGraph } from "@inkpair/schema";
 import { handleMcpRpc, type McpRoomExecutor } from "./handler.js";
 
 function makeFakeExecutor(): McpRoomExecutor & { calls: BoardAction[] } {
@@ -40,7 +40,7 @@ function makeFakeExecutor(): McpRoomExecutor & { calls: BoardAction[] } {
   };
 }
 
-describe("@coframe/mcp-server", () => {
+describe("@inkpair/mcp-server", () => {
   it("supports MCP 2026-07-28 server/discover, tools/list, and room mutations with RBAC", async () => {
     const exec = makeFakeExecutor();
     const ctx = { roomId: "r1", peerId: "ag_1", actorName: "Claude Code", role: "collaborator" as const };

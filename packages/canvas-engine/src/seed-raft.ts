@@ -1,9 +1,9 @@
-import type { BoardElement } from "@coframe/schema";
-import { elementToRect, routeSmartConnector } from "@coframe/layout-engine";
+import type { BoardElement } from "@inkpair/schema";
+import { elementToRect, routeSmartConnector } from "@inkpair/layout-engine";
 import { AI_ORIGIN, type BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
 
 /**
- * Seeds the starter "Raft Leader Election — Study Session" board matching the Coframe Studio design.
+ * Seeds the starter "Raft Leader Election — Study Session" board matching the Inkpair Studio design.
  * Only called when a brand-new empty board is created for the first time.
  */
 export function seedSampleRaftBoard(store: BoardStore): void {
@@ -19,7 +19,7 @@ export function seedSampleRaftBoard(store: BoardStore): void {
   });
 
   const human = { kind: "human" as const, peerId: "local-user", displayName: "You" };
-  const ai = { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" };
+  const ai = { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" };
 
   const nodeA: BoardElement = {
     id: "n_node_a",
@@ -179,7 +179,7 @@ export function seedSampleRaftBoard(store: BoardStore): void {
     locked: false,
     tags: ["proposal"],
     author: ai,
-    text: "PROPOSED BY COFRAME AI",
+    text: "PROPOSED BY INKPAIR AI",
     fontSize: 12,
     textAlign: "left",
     startArrow: "none",
@@ -292,7 +292,7 @@ export function seedSampleRaftBoard(store: BoardStore): void {
     x: 720,
     strokeColor: "#00696D",
     author: ai,
-    text: "COFRAME AI · CONSENSUS RULES"
+    text: "INKPAIR AI · CONSENSUS RULES"
   };
 
   for (const el of [sectionHuman, nodeA, nodeB, nodeC, humanSticky]) {

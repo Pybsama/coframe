@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { BoardAction, BoardElement, RoomRole, SceneGraph } from "@coframe/schema";
-import { computeFrameBounds, computeTidyLayout, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
-import { BoardStore, EXTERNAL_AGENT_ORIGIN } from "@coframe/canvas-engine";
-import type { McpRoomExecutor } from "@coframe/mcp-server";
+import type { BoardAction, BoardElement, RoomRole, SceneGraph } from "@inkpair/schema";
+import { computeFrameBounds, computeTidyLayout, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@inkpair/layout-engine";
+import { BoardStore, EXTERNAL_AGENT_ORIGIN } from "@inkpair/canvas-engine";
+import type { McpRoomExecutor } from "@inkpair/mcp-server";
 
 export interface RoomActionEvent {
   id: string;
@@ -69,7 +69,7 @@ export class RoomHub implements McpRoomExecutor {
   private tokens = new Map<string, StoredTokenRecord>();
   private persistDir: string;
 
-  constructor(persistDir = process.env.COFRAME_DATA_DIR ?? path.resolve(process.cwd(), "data")) {
+  constructor(persistDir = process.env.INKPAIR_DATA_DIR ?? path.resolve(process.cwd(), "data")) {
     this.persistDir = persistDir;
     fs.mkdirSync(this.persistDir, { recursive: true });
     this.loadTokens();

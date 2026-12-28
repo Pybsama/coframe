@@ -22,27 +22,27 @@ importers:
 
   apps/server:
     dependencies:
-      '@coframe/ai-core':
-        specifier: workspace:*
-        version: link:../../packages/ai-core
-      '@coframe/canvas-engine':
-        specifier: workspace:*
-        version: link:../../packages/canvas-engine
-      '@coframe/layout-engine':
-        specifier: workspace:*
-        version: link:../../packages/layout-engine
-      '@coframe/mcp-server':
-        specifier: workspace:*
-        version: link:../../packages/mcp-server
-      '@coframe/schema':
-        specifier: workspace:*
-        version: link:../../packages/schema
       '@hocuspocus/server':
         specifier: ^2.15.2
         version: 2.15.3(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       '@hono/node-server':
         specifier: ^1.14.0
         version: 1.19.20(hono@4.13.28)
+      '@inkpair/ai-core':
+        specifier: workspace:*
+        version: link:../../packages/ai-core
+      '@inkpair/canvas-engine':
+        specifier: workspace:*
+        version: link:../../packages/canvas-engine
+      '@inkpair/layout-engine':
+        specifier: workspace:*
+        version: link:../../packages/layout-engine
+      '@inkpair/mcp-server':
+        specifier: workspace:*
+        version: link:../../packages/mcp-server
+      '@inkpair/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       hono:
         specifier: ^4.7.10
         version: 4.13.28
@@ -52,30 +52,30 @@ importers:
 
   apps/web:
     dependencies:
-      '@coframe/ai-core':
-        specifier: workspace:*
-        version: link:../../packages/ai-core
-      '@coframe/canvas-engine':
-        specifier: workspace:*
-        version: link:../../packages/canvas-engine
-      '@coframe/layout-engine':
-        specifier: workspace:*
-        version: link:../../packages/layout-engine
-      '@coframe/mode-packs':
-        specifier: workspace:*
-        version: link:../../packages/mode-packs
-      '@coframe/platform':
-        specifier: workspace:*
-        version: link:../../packages/platform
-      '@coframe/providers':
-        specifier: workspace:*
-        version: link:../../packages/providers
-      '@coframe/schema':
-        specifier: workspace:*
-        version: link:../../packages/schema
       '@hocuspocus/provider':
         specifier: ^2.15.2
         version: 2.15.3(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
+      '@inkpair/ai-core':
+        specifier: workspace:*
+        version: link:../../packages/ai-core
+      '@inkpair/canvas-engine':
+        specifier: workspace:*
+        version: link:../../packages/canvas-engine
+      '@inkpair/layout-engine':
+        specifier: workspace:*
+        version: link:../../packages/layout-engine
+      '@inkpair/mode-packs':
+        specifier: workspace:*
+        version: link:../../packages/mode-packs
+      '@inkpair/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
+      '@inkpair/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@inkpair/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)
@@ -101,28 +101,28 @@ importers:
 
   packages/agent-sdk:
     dependencies:
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
 
   packages/ai-core:
     dependencies:
-      '@coframe/canvas-engine':
+      '@inkpair/canvas-engine':
         specifier: workspace:*
         version: link:../canvas-engine
-      '@coframe/layout-engine':
+      '@inkpair/layout-engine':
         specifier: workspace:*
         version: link:../layout-engine
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
 
   packages/canvas-engine:
     dependencies:
-      '@coframe/layout-engine':
+      '@inkpair/layout-engine':
         specifier: workspace:*
         version: link:../layout-engine
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
       perfect-freehand:
@@ -147,31 +147,31 @@ importers:
 
   packages/layout-engine:
     dependencies:
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
 
   packages/mcp-server:
     dependencies:
-      '@coframe/ai-core':
+      '@inkpair/ai-core':
         specifier: workspace:*
         version: link:../ai-core
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
 
   packages/mode-packs:
     dependencies:
-      '@coframe/ai-core':
+      '@inkpair/ai-core':
         specifier: workspace:*
         version: link:../ai-core
-      '@coframe/canvas-engine':
+      '@inkpair/canvas-engine':
         specifier: workspace:*
         version: link:../canvas-engine
-      '@coframe/layout-engine':
+      '@inkpair/layout-engine':
         specifier: workspace:*
         version: link:../layout-engine
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
       zod:
@@ -182,10 +182,10 @@ importers:
 
   packages/providers:
     dependencies:
-      '@coframe/ai-core':
+      '@inkpair/ai-core':
         specifier: workspace:*
         version: link:../ai-core
-      '@coframe/schema':
+      '@inkpair/schema':
         specifier: workspace:*
         version: link:../schema
 

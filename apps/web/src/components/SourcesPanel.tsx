@@ -9,7 +9,7 @@ import {
   Trash2,
   Upload
 } from "lucide-react";
-import { extractSourceFromFile, makeSourceExcerpt, type SourceItem } from "@coframe/ai-core";
+import { extractSourceFromFile, makeSourceExcerpt, type SourceItem } from "@inkpair/ai-core";
 
 interface SourcesPanelProps {
   sources: SourceItem[];

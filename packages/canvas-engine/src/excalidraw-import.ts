@@ -1,4 +1,4 @@
-import type { Arrowhead, BoardElement, Point } from "@coframe/schema";
+import type { Arrowhead, BoardElement, Point } from "@inkpair/schema";
 
 interface ExcalidrawElement {
   id: string;
@@ -43,7 +43,7 @@ function mapArrowhead(v: string | null | undefined, defaultVal: Arrowhead): Arro
 }
 
 /**
- * Parses an Excalidraw (.excalidraw / JSON) scene into Coframe BoardElement items.
+ * Parses an Excalidraw (.excalidraw / JSON) scene into Inkpair BoardElement items.
  * Handles rectangles, ellipses, diamonds, text (including container-bound labels),
  * freedraw ink, frames, lines, and bound arrows cleanly.
  */

@@ -18,9 +18,9 @@ import {
   VolumeX,
   X
 } from "lucide-react";
-import { BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
-import type { SourceItem } from "@coframe/ai-core";
-import type { CaptionEntry, MemoryEntry, ModeId, ProviderId } from "@coframe/schema";
+import { BUILTIN_MODE_PACKS } from "@inkpair/mode-packs";
+import type { SourceItem } from "@inkpair/ai-core";
+import type { CaptionEntry, MemoryEntry, ModeId, ProviderId } from "@inkpair/schema";
 import { SourcesPanel } from "./SourcesPanel";
 
 export interface AiTraceItem {
@@ -155,14 +155,14 @@ export function TeammateDrawer({
   };
 
   return (
-    <aside className="teammate-drawer floating-surface" aria-label="Coframe Teammate panel">
+    <aside className="teammate-drawer floating-surface" aria-label="Inkpair Teammate panel">
       <div className="drawer-header">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
           <span
             className="status-dot"
             style={{ background: aiBusy || liveActive ? "var(--success)" : "var(--secondary)" }}
           />
-          Coframe Teammate
+          Inkpair Teammate
         </span>
         <button type="button" className="tool-btn" aria-label="Close teammate panel" onClick={onClose}>
           <X size={16} aria-hidden="true" />
@@ -382,7 +382,7 @@ export function TeammateDrawer({
                 submitPrompt();
               }
             }}
-            aria-label="Message Coframe AI"
+            aria-label="Message Inkpair AI"
           />
           <button type="button" className="pill-btn accept" disabled={aiBusy} aria-label="Send message" onClick={submitPrompt}>
             {aiBusy ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Send size={13} aria-hidden="true" />}

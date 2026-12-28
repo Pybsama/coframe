@@ -1,6 +1,6 @@
-import type { BoardAction, SceneGraph } from "@coframe/schema";
+import type { BoardAction, SceneGraph } from "@inkpair/schema";
 
-export interface CoframeAgentOptions {
+export interface InkpairAgentOptions {
   serverUrl: string;
   roomId: string;
   agentName: string;
@@ -9,15 +9,15 @@ export interface CoframeAgentOptions {
 
 /**
  * Lightweight TypeScript SDK for custom apps, bots, and multi-agent frameworks
- * joining any Coframe whiteboard room as a live collaborating teammate.
+ * joining any Inkpair whiteboard room as a live collaborating teammate.
  */
-export class CoframeAgentClient {
+export class InkpairAgentClient {
   private readonly base: string;
   private readonly roomId: string;
   private readonly agentName: string;
   private readonly token?: string;
 
-  constructor(opts: CoframeAgentOptions) {
+  constructor(opts: InkpairAgentOptions) {
     this.base = opts.serverUrl.replace(/\/$/, "");
     this.roomId = opts.roomId;
     this.agentName = opts.agentName;
@@ -27,8 +27,8 @@ export class CoframeAgentClient {
   private headers(): Record<string, string> {
     const h: Record<string, string> = {
       "Content-Type": "application/json",
-      "X-Coframe-Room": this.roomId,
-      "X-Coframe-Agent-Name": this.agentName
+      "X-Inkpair-Room": this.roomId,
+      "X-Inkpair-Agent-Name": this.agentName
     };
     if (this.token) h.Authorization = `Bearer ${this.token}`;
     return h;
@@ -45,7 +45,7 @@ export class CoframeAgentClient {
         params: { name, arguments: args }
       })
     });
-    if (!res.ok) throw new Error(`Coframe SDK error (${res.status}): ${await res.text()}`);
+    if (!res.ok) throw new Error(`Inkpair SDK error (${res.status}): ${await res.text()}`);
     const data = (await res.json()) as { result?: { content?: Array<{ text: string }>; isError?: boolean } };
     const text = data.result?.content?.[0]?.text ?? "{}";
     if (data.result?.isError) throw new Error(text);

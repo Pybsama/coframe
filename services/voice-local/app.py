@@ -1,5 +1,5 @@
 """
-Coframe Local Voice Sidecar (OpenAI-compatible API).
+Inkpair Local Voice Sidecar (OpenAI-compatible API).
 Endpoints:
   GET  /health
   POST /v1/audio/transcriptions  (faster-whisper STT)
@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="Coframe Local Voice Sidecar", version="0.3.0")
+app = FastAPI(title="Inkpair Local Voice Sidecar", version="0.2.0-alpha")
 
 _allowed_origins = [
     o.strip()
@@ -80,7 +80,7 @@ def health():
     voices_path = os.getenv("KOKORO_VOICES_PATH", "voices-v1.0.bin")
     return {
         "ok": True,
-        "version": "0.3.0",
+        "version": "0.2.0-alpha",
         "stt": "faster-whisper",
         "stt_model": os.getenv("WHISPER_MODEL", "base"),
         "tts": "kokoro-onnx",

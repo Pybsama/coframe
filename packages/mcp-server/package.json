@@ -1,10 +1,10 @@
 {
-  "name": "@coframe/mcp-server",
-  "version": "0.1.0",
+  "name": "@inkpair/mcp-server",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "coframe-mcp": "./dist/stdio.js"
+    "inkpair-mcp": "./dist/stdio.js"
   },
   "exports": {
     ".": {
@@ -18,7 +18,7 @@
     "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\""
   },
   "dependencies": {
-    "@coframe/ai-core": "workspace:*",
-    "@coframe/schema": "workspace:*"
+    "@inkpair/ai-core": "workspace:*",
+    "@inkpair/schema": "workspace:*"
   }
 }

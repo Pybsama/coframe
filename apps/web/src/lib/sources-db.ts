@@ -1,6 +1,6 @@
-import type { SourceItem } from "@coframe/ai-core";
+import type { SourceItem } from "@inkpair/ai-core";
 
-const DB_NAME = "coframe-sources-v1";
+const DB_NAME = "inkpair-sources-v1";
 const STORE_NAME = "sources_by_board";
 const memFallback = new Map<string, SourceItem[]>();
 

@@ -20,7 +20,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("[Coframe ErrorBoundary]", error, info.componentStack);
+    console.error("[Inkpair ErrorBoundary]", error, info.componentStack);
   }
 
   override render() {
@@ -62,7 +62,7 @@ export class ErrorBoundary extends Component<Props, State> {
           </code>
           <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
             <button type="button" className="drawer-cta" style={{ width: "auto" }} onClick={() => window.location.reload()}>
-              Reload Coframe
+              Reload Inkpair
             </button>
             <button
               type="button"

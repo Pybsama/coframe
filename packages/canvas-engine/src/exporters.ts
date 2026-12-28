@@ -1,4 +1,4 @@
-import type { BoardAction, BoardElement, BoardMeta, MemoryEntry } from "@coframe/schema";
+import type { BoardAction, BoardElement, BoardMeta, MemoryEntry } from "@inkpair/schema";
 import { exportElementsAsSvg } from "./snapshot.js";
 import { drawBackgroundGrid, drawElement } from "./renderer.js";
 import { BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
@@ -17,8 +17,8 @@ export interface PortableSourceItem {
   addedAt: number;
 }
 
-export interface CoframeBundleV1 {
-  format: "coframe-bundle";
+export interface InkpairBundleV1 {
+  format: "inkpair-bundle";
   version: 1;
   exportedAt: number;
   meta: BoardMeta;
@@ -27,9 +27,9 @@ export interface CoframeBundleV1 {
   sources?: PortableSourceItem[];
 }
 
-export function exportPortableBundle(store: BoardStore, sources?: PortableSourceItem[]): CoframeBundleV1 {
+export function exportPortableBundle(store: BoardStore, sources?: PortableSourceItem[]): InkpairBundleV1 {
   return {
-    format: "coframe-bundle",
+    format: "inkpair-bundle",
     version: 1,
     exportedAt: Date.now(),
     meta: store.getMeta(),
@@ -41,10 +41,10 @@ export function exportPortableBundle(store: BoardStore, sources?: PortableSource
 
 export function importPortableBundle(
   store: BoardStore,
-  raw: string | CoframeBundleV1
+  raw: string | InkpairBundleV1
 ): { importedElements: number; sources?: PortableSourceItem[] } {
-  const bundle = typeof raw === "string" ? (JSON.parse(raw) as CoframeBundleV1) : raw;
-  if (bundle.format !== "coframe-bundle" || !Array.isArray(bundle.elements)) {
+  const bundle = typeof raw === "string" ? (JSON.parse(raw) as InkpairBundleV1) : raw;
+  if (bundle.format !== "inkpair-bundle" || !Array.isArray(bundle.elements)) {
     throw new Error("Invalid .wb bundle format.");
   }
   store.doc.transact(() => {
@@ -109,7 +109,7 @@ export function exportToMermaid(elements: BoardElement[]): string {
 }
 
 /**
- * Parses Mermaid flowchart syntax into Coframe BoardAction items placed on the Draft Layer.
+ * Parses Mermaid flowchart syntax into Inkpair BoardAction items placed on the Draft Layer.
  * Supports `A[Label] --> B[Label]`, `A -- text --> B`, `A -->|text| B`, and standalone node declarations.
  */
 export function parseMermaidToActions(source: string, proposalGroupId = `mermaid_${Date.now()}`): BoardAction[] {
@@ -281,7 +281,7 @@ export function exportBoardAsAdr(store: BoardStore): string {
     "",
     `- **Status:** Proposed`,
     `- **Date:** ${dateStr}`,
-    `- **Source:** Coframe Live Whiteboard`,
+    `- **Source:** Inkpair Live Whiteboard`,
     "",
     "## Context & Architecture",
     "",
@@ -426,7 +426,7 @@ export function exportBoardPrintHtml(store: BoardStore): string {
       : `<section><h2>${esc(heading)}</h2><ul>${items
           .map((m) => `<li>${esc(m.text)}${m.owner ? ` <em>(@${esc(m.owner)})</em>` : ""}</li>`)
           .join("")}</ul></section>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(meta.title)} — Coframe</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(meta.title)} — Inkpair</title>
 <style>
   body { font-family: "DM Sans", system-ui, sans-serif; color: #1b1c1a; max-width: 980px; margin: 28px auto; padding: 0 20px; }
   header { border-bottom: 1px solid #dcd8d2; padding-bottom: 12px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: baseline; }

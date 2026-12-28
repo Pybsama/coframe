@@ -59,7 +59,7 @@ export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
   return (
     <dialog
       ref={ref}
-      className="coframe-dialog cmd-palette-dialog"
+      className="inkpair-dialog cmd-palette-dialog"
       style={{ width: "min(560px, calc(100vw - 24px))", padding: 0 }}
       {...({ closedby: "any" } as Record<string, string>)}
       aria-label="Command palette"

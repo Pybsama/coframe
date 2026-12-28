@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CheckCircle2, MessageSquare, Send, X } from "lucide-react";
-import type { BoardElement, ElementComment } from "@coframe/schema";
+import type { BoardElement, ElementComment } from "@inkpair/schema";
 
 interface ElementCommentsPanelProps {
   element: BoardElement;

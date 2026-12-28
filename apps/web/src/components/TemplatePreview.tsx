@@ -1,4 +1,4 @@
-import type { BoardTemplateId } from "@coframe/schema";
+import type { BoardTemplateId } from "@inkpair/schema";
 import type { ReactElement } from "react";
 
 // Keep the gallery independent of the canvas engine and board initialization.

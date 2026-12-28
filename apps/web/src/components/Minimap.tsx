@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { THEME_PALETTES, type CameraState } from "@coframe/canvas-engine";
-import type { BoardElement, BoardTheme } from "@coframe/schema";
+import { THEME_PALETTES, type CameraState } from "@inkpair/canvas-engine";
+import type { BoardElement, BoardTheme } from "@inkpair/schema";
 
 interface MinimapProps {
   elements: BoardElement[];

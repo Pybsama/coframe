@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpen, Check, ClipboardCopy, Eye, FileText, GitFork, KeyRound, Users, X } from "lucide-react";
-import type { RoomRole } from "@coframe/schema";
+import type { RoomRole } from "@inkpair/schema";
 
 export interface PeerPresenceInfo {
   peerId: string;
@@ -86,14 +86,14 @@ export function ShareModal({
       setMintedToken(rec.token);
       onStatus(`Minted ${agentRole} token for "${boardTitle}"`);
     } catch {
-      onStatus("Start Coframe server to mint scoped room tokens");
+      onStatus("Start Inkpair server to mint scoped room tokens");
     }
   };
 
   return (
     <dialog
       ref={ref}
-      className="coframe-dialog"
+      className="inkpair-dialog"
       style={{ width: "min(560px, calc(100vw - 32px))" }}
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby="share-dialog-title"

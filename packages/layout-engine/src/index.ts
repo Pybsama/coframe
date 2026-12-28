@@ -1,4 +1,4 @@
-import type { BoardElement, PlacementSpec, Point } from "@coframe/schema";
+import type { BoardElement, PlacementSpec, Point } from "@inkpair/schema";
 
 export interface Rect {
   x: number;

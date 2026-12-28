@@ -1,9 +1,9 @@
 {
-  "name": "@coframe/desktop",
-  "version": "0.1.0",
+  "name": "@inkpair/desktop",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "private": true,
-  "description": "Coframe Native Desktop App (Tauri v2) sharing @coframe/web unchanged via PlatformBridge.",
+  "description": "Inkpair Native Desktop App (Tauri v2) sharing @inkpair/web unchanged via PlatformBridge.",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build"

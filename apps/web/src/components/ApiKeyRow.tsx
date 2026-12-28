@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CheckCircle2, Eye, EyeOff, Loader2, Trash2, AlertCircle } from "lucide-react";
-import type { PlatformBridge } from "@coframe/platform";
+import type { PlatformBridge } from "@inkpair/platform";
 
 interface ApiKeyRowProps {
   secretKey: string;

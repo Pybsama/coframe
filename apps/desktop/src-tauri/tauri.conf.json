@@ -1,18 +1,18 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Coframe",
-  "version": "0.3.0",
-  "identifier": "org.coframe.whiteboard",
+  "productName": "Inkpair",
+  "version": "0.2.0-alpha",
+  "identifier": "org.inkpair.whiteboard",
   "build": {
-    "beforeDevCommand": "pnpm --filter @coframe/web dev",
+    "beforeDevCommand": "pnpm --filter @inkpair/web dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "pnpm --filter @coframe/web build",
+    "beforeBuildCommand": "pnpm --filter @inkpair/web build",
     "frontendDist": "../web/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Coframe — Realtime Voice AI Whiteboard",
+        "title": "Inkpair — Realtime Voice AI Whiteboard",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
@@ -37,8 +37,8 @@
     "fileAssociations": [
       {
         "ext": ["wb"],
-        "name": "Coframe Whiteboard Bundle",
-        "mimeType": "application/x-coframe-bundle",
+        "name": "Inkpair Whiteboard Bundle",
+        "mimeType": "application/x-inkpair-bundle",
         "role": "Editor"
       }
     ]

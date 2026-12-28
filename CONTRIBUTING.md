@@ -1,4 +1,4 @@
-# Contributing to Coframe
+# Contributing to Inkpair
 
 Thanks for helping build an open-source, real-time voice AI whiteboard!
 
@@ -38,7 +38,7 @@ python -m py_compile services/voice-local/app.py
 ## Architecture Conventions
 
 - **Single source of truth:** Add or update element/action/protocol types in `packages/schema` first.
-- **Keep core packages browser-safe:** Do not import Node-only APIs (`fs`, `crypto`) inside `@coframe/schema`, `@coframe/layout-engine`, `@coframe/canvas-engine`, `@coframe/ai-core`, or `@coframe/providers`.
+- **Keep core packages browser-safe:** Do not import Node-only APIs (`fs`, `crypto`) inside `@inkpair/schema`, `@inkpair/layout-engine`, `@inkpair/canvas-engine`, `@inkpair/ai-core`, or `@inkpair/providers`.
 - **Respect human authorship & RBAC:** Never bypass `canRoleMutateElement` or locked zones when adding AI/MCP mutations.
 - **No fake demos or hardcoded secrets:** Ship real working paths only. Never commit `.env`, `data/*.yjs`, or API keys.
 - **Adding a Mode Pack:** Register it in `packages/mode-packs/src/index.ts` and `MODE_SYSTEM_PROMPTS` in `packages/ai-core/src/perception.ts`.

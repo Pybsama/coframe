@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ClipboardCopy, Network, X } from "lucide-react";
-import type { PlatformBridge } from "@coframe/platform";
-import { parseMermaidToActions } from "@coframe/canvas-engine";
-import type { ModularPipelineConfig } from "@coframe/providers";
-import type { BoardAction, ProviderId } from "@coframe/schema";
-import { BoardActionSchema } from "@coframe/schema";
+import type { PlatformBridge } from "@inkpair/platform";
+import { parseMermaidToActions } from "@inkpair/canvas-engine";
+import type { ModularPipelineConfig } from "@inkpair/providers";
+import type { BoardAction, ProviderId } from "@inkpair/schema";
+import { BoardActionSchema } from "@inkpair/schema";
 import { ProviderSettingsView, type LiveVoicePrefs } from "./ProviderSettingsView";
 
 interface ConnectModalProps {
@@ -75,7 +75,7 @@ export function ConnectModal({
         if (res.success) valid.push(res.data);
       }
       if (valid.length === 0) {
-        onStatus("No valid Coframe actions found in JSON patch");
+        onStatus("No valid Inkpair actions found in JSON patch");
         return;
       }
       onApplyActions(valid);
@@ -90,7 +90,7 @@ export function ConnectModal({
   return (
     <dialog
       ref={dialogRef}
-      className="coframe-dialog"
+      className="inkpair-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby="connect-dialog-title"
       onClose={() => {
@@ -158,7 +158,7 @@ export function ConnectModal({
               <span>Quick Bridge (JSON or Mermaid)</span>
             </div>
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-              Works with any AI app — paste a Coframe JSON action array or a Mermaid flowchart to preview on the Draft Layer.
+              Works with any AI app — paste a Inkpair JSON action array or a Mermaid flowchart to preview on the Draft Layer.
             </p>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button

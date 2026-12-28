@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Check, ClipboardCopy, KeyRound, Play, Volume2 } from "lucide-react";
-import { PcmPlaybackQueue } from "@coframe/ai-core";
-import type { PlatformBridge } from "@coframe/platform";
+import { PcmPlaybackQueue } from "@inkpair/ai-core";
+import type { PlatformBridge } from "@inkpair/platform";
 import {
   GEMINI_LIVE_PRESET_VOICES,
   testOpenAiCompatibleEndpoint,
   type ModularPipelineConfig
-} from "@coframe/providers";
-import type { ProviderId } from "@coframe/schema";
+} from "@inkpair/providers";
+import type { ProviderId } from "@inkpair/schema";
 import { ApiKeyRow } from "./ApiKeyRow";
 
 export type SearchProviderChoice = "free" | "tavily" | "brave" | "exa" | "serper";
@@ -37,7 +37,7 @@ async function verifyGeminiKey(key: string): Promise<{ ok: boolean; message: str
   try {
     const srvRes = await fetch("/api/live/gemini/verify", {
       method: "POST",
-      headers: { "X-Coframe-Provider-Key": key }
+      headers: { "X-Inkpair-Provider-Key": key }
     });
     if (srvRes.ok) {
       const data = (await srvRes.json()) as { ok: boolean; message: string };
@@ -93,7 +93,7 @@ export function ProviderSettingsView({
       setMcpToken(rec.token);
       onStatus("Minted scoped token for this room");
     } catch {
-      onStatus("Start Coframe server (pnpm dev) to mint scoped room tokens");
+      onStatus("Start Inkpair server (pnpm dev) to mint scoped room tokens");
     }
   };
 

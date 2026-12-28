@@ -1,12 +1,12 @@
 import {
-  COFRAME_TOOL_DECLARATIONS,
+  INKPAIR_TOOL_DECLARATIONS,
   type LiveBoardSession,
   type NormalizedLiveEvent,
   type SessionCapabilities,
   type SessionInitConfig,
   type VisionFrameMeta
-} from "@coframe/ai-core";
-import type { DeicticContext, SceneDiff } from "@coframe/schema";
+} from "@inkpair/ai-core";
+import type { DeicticContext, SceneDiff } from "@inkpair/schema";
 
 const ZERO_PCM_16K_200MS_B64 =
   typeof btoa !== "undefined"
@@ -523,7 +523,7 @@ export class GeminiLiveSession implements LiveBoardSession {
           return;
         } catch (rtcErr) {
           // Cleanly fall back to Live Interactions WS (or direct Bidi WS) if `:webrtc` auth/network rejects!
-          console.warn("[coframe] Gemini WebRTC failed, falling back to WebSocket:", rtcErr);
+          console.warn("[inkpair] Gemini WebRTC failed, falling back to WebSocket:", rtcErr);
           this.cleanupPeer();
           this.transportMode = "live_ws";
           try {
@@ -746,7 +746,7 @@ export class GeminiLiveSession implements LiveBoardSession {
               model: this.variant,
               store: false,
               system_instruction: config.systemInstruction,
-              tools: COFRAME_TOOL_DECLARATIONS.map((t) => ({
+              tools: INKPAIR_TOOL_DECLARATIONS.map((t) => ({
                 type: "function",
                 name: t.name,
                 description: t.description,
@@ -848,7 +848,7 @@ export class GeminiLiveSession implements LiveBoardSession {
               systemInstruction: { parts: [{ text: config.systemInstruction }] },
               tools: [
                 {
-                  functionDeclarations: COFRAME_TOOL_DECLARATIONS.map((t) => ({
+                  functionDeclarations: INKPAIR_TOOL_DECLARATIONS.map((t) => ({
                     name: t.name,
                     description: t.description,
                     parameters: t.parameters,
@@ -894,7 +894,7 @@ export class GeminiLiveSession implements LiveBoardSession {
           const payload = JSON.parse(text) as Record<string, unknown>;
           const { setupComplete, events } = parseBidiServerMessage(payload, this.bidiState);
           if (payload.toolCall) {
-            console.debug("[coframe][bidi] toolCall:", payload.toolCall);
+            console.debug("[inkpair][bidi] toolCall:", payload.toolCall);
           }
           if (setupComplete && !settled) {
             this.connected = true;
@@ -915,7 +915,7 @@ export class GeminiLiveSession implements LiveBoardSession {
   private handleLiveInteractionPayload(ev: Record<string, unknown>) {
     const parsed = parseLiveInteractionEvent(ev, this.transcriptBuffers, Date.now(), this.pendingStepCalls);
     if (ev.event_type === "function_call" || ev.event_type === "tool_call" || ev.event_type === "step.start" || ev.event_type === "step.stop") {
-      console.debug("[coframe][gemini-live] event:", ev.event_type, ev);
+      console.debug("[inkpair][gemini-live] event:", ev.event_type, ev);
     }
     for (const out of parsed.events) {
       if (out.type === "requires_reconnection") {
@@ -976,7 +976,7 @@ export class GeminiLiveSession implements LiveBoardSession {
     } else if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(raw);
     } else {
-      console.warn("[coframe][gemini-live] Dropped outbound message (channel closed):", (payload as { event_type?: string })?.event_type ?? Object.keys(payload as object)[0]);
+      console.warn("[inkpair][gemini-live] Dropped outbound message (channel closed):", (payload as { event_type?: string })?.event_type ?? Object.keys(payload as object)[0]);
     }
   }
 

@@ -1,16 +1,16 @@
 ---
-name: "Coframe Studio"
-description: "Sunlit parchment design system for Coframe, an open-source, voice-driven collaborative whiteboard and deep learning studio."
+name: "Inkpair Studio"
+description: "Sunlit parchment design system for Inkpair, an open-source, voice-driven collaborative whiteboard and deep learning studio."
 ---
 
 ## Overview
 
-Coframe Studio is built around calm, tactile drafting clarity. The interface treats the whiteboard as sunlit architectural vellum (`#FBF9F5`) where ink, diagrams, and live voice collaboration take center stage. Toolbars float lightly as crisp drafting instruments with 1px hairline borders and flat tonal elevation, keeping every whiteboard and voice control one click away without visual noise.
+Inkpair Studio is built around calm, tactile drafting clarity. The interface treats the whiteboard as sunlit architectural vellum (`#FBF9F5`) where ink, diagrams, and live voice collaboration take center stage. Toolbars float lightly as crisp drafting instruments with 1px hairline borders and flat tonal elevation, keeping every whiteboard and voice control one click away without visual noise.
 
 ## Colors
 
 - **Primary (Deep Terracotta):** `#6E2517` / `#8C3B2B` — human primary actions, active tool selection, and checkpoints.
-- **Secondary (Deep Teal):** `#00696D` — Coframe AI teammate cursor, active Voice Orb, and ghost proposals.
+- **Secondary (Deep Teal):** `#00696D` — Inkpair AI teammate cursor, active Voice Orb, and ghost proposals.
 - **Red-Pen / Error:** `#BA1A1A` — pedagogical hints and error ink.
 - **Success:** `#1F6E43` — live sync and connected providers.
 - **Background / Surface:** `#FBF9F5` (vellum), `#F5F3EF` (low), `#EFEEEA` (container), `#FFFFFF` (bright).

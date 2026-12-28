@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { FolderOpen, Plus, Trash2, Upload, X } from "lucide-react";
-import type { BoardListEntry } from "@coframe/canvas-engine";
-import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@coframe/mode-packs";
-import type { BoardTemplateId, ModeId } from "@coframe/schema";
+import type { BoardListEntry } from "@inkpair/canvas-engine";
+import { BOARD_TEMPLATE_CATALOG, BUILTIN_MODE_PACKS } from "@inkpair/mode-packs";
+import type { BoardTemplateId, ModeId } from "@inkpair/schema";
 
 interface BoardsModalProps {
   open: boolean;
@@ -37,7 +37,7 @@ export function BoardsModal({
   return (
     <dialog
       ref={ref}
-      className="coframe-dialog"
+      className="inkpair-dialog"
       style={{ width: "min(680px, calc(100vw - 32px))" }}
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby="boards-title"

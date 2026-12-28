@@ -5,8 +5,8 @@ import {
   type SessionCapabilities,
   type SessionInitConfig,
   type VisionFrameMeta
-} from "@coframe/ai-core";
-import type { BoardAction, DeicticContext, SceneDiff } from "@coframe/schema";
+} from "@inkpair/ai-core";
+import type { BoardAction, DeicticContext, SceneDiff } from "@inkpair/schema";
 import { StreamingActionTagParser, sanitizeForTts, splitSpeakableSentences } from "./modular-stream-parser.js";
 
 export interface ModularPipelineConfig {

@@ -1,4 +1,4 @@
-import { parseMermaidToActions } from "@coframe/canvas-engine";
+import { parseMermaidToActions } from "@inkpair/canvas-engine";
 
 export async function droppedMermaidActions(file: File, sourceId: string) {
   if (!/\.(mmd|mermaid)$/i.test(file.name)) return [];

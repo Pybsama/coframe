@@ -32,7 +32,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
  * AudioWorklet processor source for low-latency off-main-thread microphone capture (~20–30 ms frames).
  */
 export const PCM_CAPTURE_WORKLET_CODE = `
-class CoframePcmCaptureProcessor extends AudioWorkletProcessor {
+class InkpairPcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.bufSize = Math.max(256, Math.round(sampleRate * 0.03)); // ~30ms chunks
@@ -54,7 +54,7 @@ class CoframePcmCaptureProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor("coframe-pcm-capture", CoframePcmCaptureProcessor);
+registerProcessor("inkpair-pcm-capture", InkpairPcmCaptureProcessor);
 `;
 
 /**

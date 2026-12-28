@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BoardStore, CanvasEngine } from "@coframe/canvas-engine";
-import { rectsOverlap } from "@coframe/layout-engine";
+import { BoardStore, CanvasEngine } from "@inkpair/canvas-engine";
+import { rectsOverlap } from "@inkpair/layout-engine";
 import {
   ActionQueue,
-  COFRAME_TOOL_DECLARATIONS,
+  INKPAIR_TOOL_DECLARATIONS,
   base64ToBytes,
-  buildCoframeSystemContext,
+  buildInkpairSystemContext,
   buildSourcesSummary,
   bytesToBase64,
   diffSceneGraphs,
@@ -19,7 +19,7 @@ import {
   type SourceItem
 } from "./index.js";
 
-describe("@coframe/ai-core", () => {
+describe("@inkpair/ai-core", () => {
   it("computes compact scene diffs and ignores unchanged boards", () => {
     const a = {
       boardId: "b1",
@@ -57,7 +57,7 @@ describe("@coframe/ai-core", () => {
   });
 
   it("builds self-aware runtime context describing capabilities, room, and focus", () => {
-    const ctx = buildCoframeSystemContext("You are a tutor.", {
+    const ctx = buildInkpairSystemContext("You are a tutor.", {
       platform: "web",
       roomId: "room_42",
       boardTitle: "OS Scheduling",
@@ -161,7 +161,7 @@ describe("@coframe/ai-core", () => {
   });
 
   it("exposes and maps the full whiteboard toolset including spotlight, walk_edge, edits, and proposals", () => {
-    const names = new Set<string>(COFRAME_TOOL_DECLARATIONS.map((t) => t.name));
+    const names = new Set<string>(INKPAIR_TOOL_DECLARATIONS.map((t) => t.name));
     for (const expected of [
       "attention_point",
       "attention_laser_sweep",
@@ -241,7 +241,7 @@ describe("@coframe/ai-core", () => {
     expect(walk.ok).toBe(true);
     expect(engine.animator.edgeWalks.length).toBe(1);
 
-    const conciseCtx = buildCoframeSystemContext("Tutor", {
+    const conciseCtx = buildInkpairSystemContext("Tutor", {
       platform: "web",
       roomId: "r1",
       boardTitle: "B",
@@ -299,7 +299,7 @@ describe("@coframe/ai-core", () => {
     expect(gRes.ok).toBe(true);
     expect(store.getElement(gRes.elementId!)?.type).toBe("image");
 
-    const fullCtx = buildCoframeSystemContext("Tutor", {
+    const fullCtx = buildInkpairSystemContext("Tutor", {
       platform: "web",
       roomId: "r1",
       boardTitle: "B",

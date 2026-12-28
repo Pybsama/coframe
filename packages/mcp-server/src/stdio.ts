@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /**
- * Standalone stdio MCP CLI server (`coframe-mcp`) for Claude Code, Codex CLI, Gemini CLI, Cursor & VS Code.
- * Relays JSON-RPC requests to the configured Coframe Streamable HTTP `/mcp` endpoint.
+ * Standalone stdio MCP CLI server (`inkpair-mcp`) for Claude Code, Codex CLI, Gemini CLI, Cursor & VS Code.
+ * Relays JSON-RPC requests to the configured Inkpair Streamable HTTP `/mcp` endpoint.
  *
  * Env vars:
- *   COFRAME_SERVER_URL  (default: http://localhost:8787)
- *   COFRAME_ROOM_ID     (default: default-raft)
- *   COFRAME_TOKEN       (optional bearer token)
- *   COFRAME_AGENT_NAME  (default: External Agent)
+ *   INKPAIR_SERVER_URL  (default: http://localhost:8787)
+ *   INKPAIR_ROOM_ID     (default: default-raft)
+ *   INKPAIR_TOKEN       (optional bearer token)
+ *   INKPAIR_AGENT_NAME  (default: External Agent)
  */
 import readline from "node:readline";
 
-const SERVER_URL = (process.env.COFRAME_SERVER_URL ?? "http://localhost:8787").replace(/\/$/, "");
-const ROOM_ID = process.env.COFRAME_ROOM_ID ?? "main";
-const TOKEN = process.env.COFRAME_TOKEN ?? "";
-const AGENT_NAME = process.env.COFRAME_AGENT_NAME ?? "Claude Code";
+const SERVER_URL = (process.env.INKPAIR_SERVER_URL ?? "http://localhost:8787").replace(/\/$/, "");
+const ROOM_ID = process.env.INKPAIR_ROOM_ID ?? "main";
+const TOKEN = process.env.INKPAIR_TOKEN ?? "";
+const AGENT_NAME = process.env.INKPAIR_AGENT_NAME ?? "Claude Code";
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -39,8 +39,8 @@ rl.on("line", async (line) => {
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      "X-Coframe-Room": ROOM_ID,
-      "X-Coframe-Agent-Name": AGENT_NAME
+      "X-Inkpair-Room": ROOM_ID,
+      "X-Inkpair-Agent-Name": AGENT_NAME
     };
     if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
     if (parsed.method) headers["Mcp-Method"] = parsed.method;

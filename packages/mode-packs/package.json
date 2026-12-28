@@ -1,6 +1,6 @@
 {
-  "name": "@coframe/mode-packs",
-  "version": "0.1.0",
+  "name": "@inkpair/mode-packs",
+  "version": "0.2.0-alpha",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -15,10 +15,10 @@
     "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\""
   },
   "dependencies": {
-    "@coframe/ai-core": "workspace:*",
-    "@coframe/canvas-engine": "workspace:*",
-    "@coframe/layout-engine": "workspace:*",
-    "@coframe/schema": "workspace:*",
+    "@inkpair/ai-core": "workspace:*",
+    "@inkpair/canvas-engine": "workspace:*",
+    "@inkpair/layout-engine": "workspace:*",
+    "@inkpair/schema": "workspace:*",
     "zod": "^3.25.0"
   }
 }

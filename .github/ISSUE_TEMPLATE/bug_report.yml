@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible bug in Coframe.
+description: Report a reproducible bug in Inkpair.
 labels: ["bug"]
 body:
   - type: textarea
@@ -14,7 +14,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Open Coframe on ...
+        1. Open Inkpair on ...
         2. Select provider ...
         3. Click ...
     validations:

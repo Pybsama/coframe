@@ -1,4 +1,4 @@
-import type { BoardTemplateId, ModeId } from "@coframe/schema";
+import type { BoardTemplateId, ModeId } from "@inkpair/schema";
 
 export interface BoardListEntry {
   id: string;
@@ -9,7 +9,7 @@ export interface BoardListEntry {
   template?: BoardTemplateId;
 }
 
-const REGISTRY_KEY = "coframe.boards.registry.v1";
+const REGISTRY_KEY = "inkpair.boards.registry.v1";
 
 export class BoardRegistry {
   private entries: BoardListEntry[] = [];

@@ -1,4 +1,4 @@
-import type { BoardElement, DiagramLayout, PlacementSpec, Point } from "@coframe/schema";
+import type { BoardElement, DiagramLayout, PlacementSpec, Point } from "@inkpair/schema";
 import {
   computeFrameBounds,
   elementToRect,

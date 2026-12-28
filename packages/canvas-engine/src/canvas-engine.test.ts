@@ -13,7 +13,7 @@ import { exportElementsAsSvg } from "./snapshot.js";
 import { seedSampleRaftBoard } from "./seed-raft.js";
 import { BoardStore, HUMAN_ORIGIN } from "./yjs-store.js";
 
-describe("@coframe/canvas-engine", () => {
+describe("@inkpair/canvas-engine", () => {
   it("seeds sample Raft board, supports proposal commit/discard, and undo/redo", () => {
     const store = new BoardStore("test-raft", false);
     seedSampleRaftBoard(store);
@@ -53,7 +53,7 @@ describe("@coframe/canvas-engine", () => {
       type: "rect" as const,
       strokeColor: "#6AD5DA",
       fillColor: "#20221F",
-      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" }
+      author: { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" }
     };
     const onVellum = resolveElementColors(darkCreatedCard, "vellum");
     expect(onVellum.fillColor).toBe("#FFFFFF");
@@ -64,7 +64,7 @@ describe("@coframe/canvas-engine", () => {
       type: "rect" as const,
       strokeColor: "#00696D",
       fillColor: "#FFFFFF",
-      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" }
+      author: { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" }
     };
     const onDark = resolveElementColors(lightCreatedCard, "dark");
     expect(onDark.fillColor).toBe("#20221F");
@@ -116,8 +116,8 @@ describe("@coframe/canvas-engine", () => {
 
     let s1Done = 0;
     let s2Done = 0;
-    const s1 = anim.addStroke(baseEl, 1, 500, () => { s1Done++; }, "coframe-ai", 0);
-    const s2 = anim.addStroke({ ...baseEl, id: "s_b" }, 1, 500, () => { s2Done++; }, "coframe-ai", 0);
+    const s1 = anim.addStroke(baseEl, 1, 500, () => { s1Done++; }, "inkpair-ai", 0);
+    const s2 = anim.addStroke({ ...baseEl, id: "s_b" }, 1, 500, () => { s2Done++; }, "inkpair-ai", 0);
     s1.progress = 0.82;
     s2.progress = 0.25;
 
@@ -154,7 +154,7 @@ describe("@coframe/canvas-engine", () => {
       opacity: 1,
       locked: false,
       tags: [],
-      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" },
+      author: { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" },
       text: "API Gateway",
       fontSize: 15,
       textAlign: "left" as const,
@@ -171,10 +171,10 @@ describe("@coframe/canvas-engine", () => {
     expect(midTip.tip.x).toBeGreaterThan(startTip.tip.x);
     expect(midTip.tip.y).toBeGreaterThan(startTip.tip.y);
 
-    anim.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", 100, 200, "Drawing", 0);
-    anim.addStroke(el, 1, 500, () => undefined, "coframe-ai", 0);
+    anim.moveCursor("inkpair-ai", "Inkpair AI", "ai", "#00696D", 100, 200, "Drawing", 0);
+    anim.addStroke(el, 1, 500, () => undefined, "inkpair-ai", 0);
     anim.tick(170, 16); // ~34% progress -> mid outline phase, penDown === true!
-    const cur = anim.cursors.get("coframe-ai")!;
+    const cur = anim.cursors.get("inkpair-ai")!;
     expect(cur.penDown).toBe(true);
     expect(cur.statusLabel).toBe("Drawing");
     expect(cur.targetX).toBeGreaterThan(150);
@@ -207,8 +207,8 @@ describe("@coframe/canvas-engine", () => {
       updatedAt: 0
     };
     store.upsertElement({ ...base, id: "h1", type: "rect", author: { kind: "human", peerId: "u", displayName: "You" }, text: "Human" }, HUMAN_ORIGIN);
-    store.upsertElement({ ...base, id: "a1", type: "rect", turnEpoch: 1, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 1" }, "coframe:ai", "owner");
-    store.upsertElement({ ...base, id: "a2", type: "rect", turnEpoch: 2, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 2" }, "coframe:ai", "owner");
+    store.upsertElement({ ...base, id: "a1", type: "rect", turnEpoch: 1, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 1" }, "inkpair:ai", "owner");
+    store.upsertElement({ ...base, id: "a2", type: "rect", turnEpoch: 2, author: { kind: "ai", peerId: "ai", displayName: "AI" }, text: "Turn 2" }, "inkpair:ai", "owner");
 
     const removed = store.undoAiTurn();
     expect(removed).toBe(1);
@@ -226,8 +226,8 @@ describe("@coframe/canvas-engine", () => {
     expect(card).toBeLessThan(frame);
 
     const anim = new AnimationController();
-    anim.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", 50, 50, "Listening", 0);
-    anim.setCursorActivity("coframe-ai", "speaking", "Speaking", 0.6);
+    anim.moveCursor("inkpair-ai", "Inkpair AI", "ai", "#00696D", 50, 50, "Listening", 0);
+    anim.setCursorActivity("inkpair-ai", "speaking", "Speaking", 0.6);
     expect(anim.hasActiveAnimations()).toBe(true);
 
     anim.addEmphasis("check", { x: 10, y: 10, w: 100, h: 60 }, "#1F6E43", 500, "Nice", 0);
@@ -273,9 +273,9 @@ describe("@coframe/canvas-engine", () => {
       fontSize: 14, textAlign: "left" as const, startArrow: "none" as const, endArrow: "arrow" as const,
       createdAt: now, updatedAt: now
     };
-    store.upsertElement({ ...base, id: "d1", type: "diamond", x: 10, y: 10, w: 120, h: 80, text: "Check?\nLine 2" }, "coframe:ai", "owner");
-    store.upsertElement({ ...base, id: "t1", type: "table", x: 200, y: 10, w: 300, h: 120, text: "| Col1 | Col2 |\n| --- | --- |\n| Val1 | Val2 |" }, "coframe:ai", "owner");
-    store.upsertElement({ ...base, id: "e1", type: "arrow", x: 130, y: 50, w: 70, h: 4, text: "ok", points: [{ x: 130, y: 50 }, { x: 200, y: 50 }] }, "coframe:ai", "owner");
+    store.upsertElement({ ...base, id: "d1", type: "diamond", x: 10, y: 10, w: 120, h: 80, text: "Check?\nLine 2" }, "inkpair:ai", "owner");
+    store.upsertElement({ ...base, id: "t1", type: "table", x: 200, y: 10, w: 300, h: 120, text: "| Col1 | Col2 |\n| --- | --- |\n| Val1 | Val2 |" }, "inkpair:ai", "owner");
+    store.upsertElement({ ...base, id: "e1", type: "arrow", x: 130, y: 50, w: 70, h: 4, text: "ok", points: [{ x: 130, y: 50 }, { x: 200, y: 50 }] }, "inkpair:ai", "owner");
     const svg = exportElementsAsSvg(store.getElements(), "dark");
     expect(svg).toContain("<polygon");
     expect(svg).toContain("Line 2");
@@ -346,7 +346,7 @@ describe("@coframe/canvas-engine", () => {
       opacity: 1,
       locked: false,
       tags: [],
-      author: { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" },
+      author: { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" },
       text: "Load Balancer",
       fontSize: 15,
       textAlign: "left" as const,
@@ -362,11 +362,11 @@ describe("@coframe/canvas-engine", () => {
     expect(writeStart.y).toBeGreaterThan(el.y);
     expect(writeStart.y).toBeLessThan(el.y + el.h);
 
-    anim.moveCursor("coframe-ai", "Coframe AI", "ai", "#00696D", 100, 100, "Drawing", 0);
-    anim.addStroke(el, 1, 500, () => undefined, "coframe-ai", 0);
+    anim.moveCursor("inkpair-ai", "Inkpair AI", "ai", "#00696D", 100, 100, "Drawing", 0);
+    anim.addStroke(el, 1, 500, () => undefined, "inkpair-ai", 0);
     // At 78% progress -> writing phase inside the card!
     anim.tick(390, 16);
-    const cur = anim.cursors.get("coframe-ai")!;
+    const cur = anim.cursors.get("inkpair-ai")!;
     expect(cur.penDown).toBe(true);
     expect(cur.statusLabel).toBe("Writing");
     expect(cur.targetX).toBeGreaterThan(el.x);
@@ -374,11 +374,11 @@ describe("@coframe/canvas-engine", () => {
 
     // Smooth MoveAnimation completes and hides element while in flight
     let moved = 0;
-    anim.addMove(el, 400, 260, 300, () => { moved++; }, "coframe-ai", 1000);
+    anim.addMove(el, 400, 260, 300, () => { moved++; }, "inkpair-ai", 1000);
     expect(anim.isElementMoving("card_1")).toBe(true);
     anim.tick(1150, 16);
     expect(anim.isElementMoving("card_1")).toBe(true);
-    expect(anim.cursors.get("coframe-ai")?.statusLabel).toBe("Moving");
+    expect(anim.cursors.get("inkpair-ai")?.statusLabel).toBe("Moving");
     anim.tick(1350, 16);
     expect(anim.isElementMoving("card_1")).toBe(false);
     expect(moved).toBe(1);

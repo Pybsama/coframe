@@ -1,7 +1,7 @@
 [project]
-name = "coframe-voice-local"
-version = "0.1.0"
-description = "OpenAI-compatible local open-source STT (faster-whisper) & TTS (Kokoro/Piper) sidecar for Coframe."
+name = "inkpair-voice-local"
+version = "0.2.0a0"
+description = "OpenAI-compatible local open-source STT (faster-whisper) & TTS (Kokoro/Piper) sidecar for Inkpair."
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115.0",

@@ -1,6 +1,6 @@
 {
-  "name": "Coframe — Realtime Voice AI Whiteboard",
-  "short_name": "Coframe",
+  "name": "Inkpair — Realtime Voice AI Whiteboard",
+  "short_name": "Inkpair",
   "description": "Open-source real-time voice AI whiteboard for teams, students, developers, and curious kids.",
   "start_url": "/",
   "scope": "/",

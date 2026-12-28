@@ -1,5 +1,5 @@
-import type { BoardElement, BoardTheme, DeicticContext, ElementComment, ElementType, GridStyle, Point, RenderStyle } from "@coframe/schema";
-import { computeCameraFit, computeTidyLayout, elementToRect, routeSmartConnector } from "@coframe/layout-engine";
+import type { BoardElement, BoardTheme, DeicticContext, ElementComment, ElementType, GridStyle, Point, RenderStyle } from "@inkpair/schema";
+import { computeCameraFit, computeTidyLayout, elementToRect, routeSmartConnector } from "@inkpair/layout-engine";
 import { AnimationController, easeOutCubic } from "./animator.js";
 import { drawBackgroundGrid, drawElement, drawLiveOverlay, setImageLoadCallback, type CameraState, type SnapGuide } from "./renderer.js";
 import { SpatialIndex } from "./spatial-index.js";
@@ -1237,10 +1237,10 @@ export class CanvasEngine {
       }
     }
     const text = e.clipboardData?.getData("text/plain");
-    if (text && text.includes('"format":"coframe-elements-v1"')) {
+    if (text && text.includes('"format":"inkpair-elements-v1"')) {
       try {
         const parsed = JSON.parse(text) as { format: string; elements?: BoardElement[] };
-        if (parsed.format === "coframe-elements-v1" && Array.isArray(parsed.elements)) {
+        if (parsed.format === "inkpair-elements-v1" && Array.isArray(parsed.elements)) {
           this.pasteElementsList(parsed.elements);
           e.preventDefault();
         }
@@ -1342,7 +1342,7 @@ export class CanvasEngine {
         .map((id) => this.store.getElement(id))
         .filter((el): el is BoardElement => Boolean(el));
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        const payload = JSON.stringify({ format: "coframe-elements-v1", elements: this.clipboard });
+        const payload = JSON.stringify({ format: "inkpair-elements-v1", elements: this.clipboard });
         void navigator.clipboard.writeText(payload).catch(() => undefined);
       }
       return;

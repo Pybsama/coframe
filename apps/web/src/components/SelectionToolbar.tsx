@@ -18,7 +18,7 @@ import {
   Ungroup,
   Unlock
 } from "lucide-react";
-import type { BoardElement } from "@coframe/schema";
+import type { BoardElement } from "@inkpair/schema";
 
 const STROKE_SWATCHES = ["#1B1C1A", "#6E2517", "#00696D", "#BA1A1A", "#1F6E43", "#8A5300"];
 const FILL_SWATCHES = ["transparent", "#FFFFFF", "#FFF5DB", "#FFEDE9", "#E6F6F7", "#E9F5EE"];

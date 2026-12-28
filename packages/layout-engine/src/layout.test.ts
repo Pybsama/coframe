@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { BoardElement } from "@coframe/schema";
+import type { BoardElement } from "@inkpair/schema";
 import { buildDiagramLayout, computeTidyLayout, elementToRect, rectsOverlap, routeSmartConnector, solvePlacement } from "./index.js";
 
 const makeNode = (id: string, x: number, y: number, w = 200, h = 90): BoardElement => ({
@@ -21,7 +21,7 @@ const makeNode = (id: string, x: number, y: number, w = 200, h = 90): BoardEleme
   opacity: 1,
   locked: false,
   tags: [],
-  author: { kind: "ai", peerId: "ai", displayName: "Coframe AI" },
+  author: { kind: "ai", peerId: "ai", displayName: "Inkpair AI" },
   fontSize: 16,
   textAlign: "left",
   startArrow: "none",
@@ -30,7 +30,7 @@ const makeNode = (id: string, x: number, y: number, w = 200, h = 90): BoardEleme
   updatedAt: 0
 });
 
-describe("@coframe/layout-engine", () => {
+describe("@inkpair/layout-engine", () => {
   it("places 30 sequential relative/open-viewport nodes with zero overlaps", () => {
     const nodes: BoardElement[] = [];
     const viewport = { x: 0, y: 0, w: 1440, h: 900 };

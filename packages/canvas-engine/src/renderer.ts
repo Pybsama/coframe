@@ -1,6 +1,6 @@
 import rough from "roughjs";
 import { getStroke } from "perfect-freehand";
-import type { BoardElement, BoardTheme, GridStyle, Point } from "@coframe/schema";
+import type { BoardElement, BoardTheme, GridStyle, Point } from "@inkpair/schema";
 import {
   computeMultiPathTip,
   computePerimeterPolyline,

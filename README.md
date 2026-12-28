@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./apps/web/public/logo-wordmark-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./apps/web/public/logo-wordmark.svg" />
-    <img alt="Coframe — Realtime Voice AI Whiteboard" src="./apps/web/public/logo-wordmark.svg" width="340" />
+    <img alt="Inkpair — Realtime Voice AI Whiteboard" src="./apps/web/public/logo-wordmark.svg" width="340" />
   </picture>
 </p>
 
@@ -13,26 +13,26 @@
 
 <p align="center">
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-6E2517.svg" /></a>
-  <a href="./.github/workflows/ci.yml"><img alt="CI" src="https://github.com/tarkven/coframe/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="./.github/workflows/ci.yml"><img alt="CI" src="https://github.com/tarkven/inkpair/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://nodejs.org/"><img alt="Node.js >= 22" src="https://img.shields.io/badge/Node.js-%3E%3D22-00696D.svg" /></a>
   <a href="https://modelcontextprotocol.io/"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-1F6E43.svg" /></a>
 </p>
 
 <p align="center">
-  <img alt="Coframe social preview card" src="./apps/web/public/og-image.png" width="760" />
+  <img alt="Inkpair social preview card" src="./apps/web/public/og-image.png" width="760" />
 </p>
 
-Most AI tools dump walls of text or pop static boxes onto a screen. **Coframe** puts an AI teammate right at an infinite whiteboard with a marker in hand: talk live or type, drop any PDF, notes, or code onto the canvas, and watch it **draw in causal story order while explaining simultaneously** — tracing every outline, writing every label, sketching SVGs stroke-by-stroke, circling bottlenecks in red pen, and never overwriting your locked human sketches.
+Most AI tools dump walls of text or pop static boxes onto a screen. **Inkpair** puts an AI teammate right at an infinite whiteboard with a marker in hand: talk live or type, drop any PDF, notes, or code onto the canvas, and watch it **draw in causal story order while explaining simultaneously** — tracing every outline, writing every label, sketching SVGs stroke-by-stroke, circling bottlenecks in red pen, and never overwriting your locked human sketches.
 
 ---
 
 ## Try It in 5 Seconds (Zero API Key)
 
-Open Coframe and click **Watch Live Demo** on the Dashboard (or on any blank canvas) to watch a real choreographed walkthrough run directly through the live `ActionQueue` — naive architecture → red-pen bottleneck → draft Redis cache proposal → stroke-by-stroke SVG latency chart — with **zero API key required**.
+Open Inkpair and click **Watch Live Demo** on the Dashboard (or on any blank canvas) to watch a real choreographed walkthrough run directly through the live `ActionQueue` — naive architecture → red-pen bottleneck → draft Redis cache proposal → stroke-by-stroke SVG latency chart — with **zero API key required**.
 
 ---
 
-## Why Coframe?
+## Why Inkpair?
 
 ### Human-Like Visual Thinking (Zero Spawning, Zero Snaps)
 - **Simultaneous Draw & Explain (Voice + Text Parity):** Low-latency `minimal` thinking defaults, non-blocking voice tool execution, and instant geometry reservation so the AI explains *while* the pen draws on the board — no dead air and no stopping early after *"Let me explain…"*
@@ -42,20 +42,20 @@ Open Coframe and click **Watch Live Demo** on the Dashboard (or on any blank can
 
 ### Built for Students & Teams
 - **Workspace Lenses (`Study` / `Design` / `All`):** Clean top-bar lens switcher that adapts quick actions and teammate defaults without clutter. Power-user MCP & agent token plumbing stays neatly tucked behind **Developer & MCP Mode** in Settings.
-- **Drop-Anything Front Door:** Drag and drop a PDF, Markdown chapter, notes, code file, or image directly onto the canvas — Coframe ingests it into board sources and pops a 1-click banner: **Teach me visually** or **Critique this**. Drop a Mermaid flowchart (`.mmd` or `.mermaid`) to draw it as a draft you can accept or dismiss. The original file stays in board sources.
+- **Drop-Anything Front Door:** Drag and drop a PDF, Markdown chapter, notes, code file, or image directly onto the canvas — Inkpair ingests it into board sources and pops a 1-click banner: **Teach me visually** or **Critique this**. Drop a Mermaid flowchart (`.mmd` or `.mermaid`) to draw it as a draft you can accept or dismiss. The original file stays in board sources.
 - **Point & Ask Deixis Pill:** Select any element(s) on the canvas to pop a floating pill right above your selection with **Explain**, **Quiz me** (Study) / **Critique** (Design), and an inline **Ask…** input.
 - **1-Click Handoff Exports & Forkable Links:** Export a structured **Student Study Sheet (`.md`)**, **Architecture Decision Record (`ADR .md`)**, **2× PNG**, **theme-aware SVG**, **Printable PDF**, or portable **`.wb` bundle (with Sources)** — or copy a **Forkable Link (`?fork=1`)** so teammates or classmates can preview and clone your board in one click.
 
 ### Flexible AI, Multiplayer & Open Ecosystem
 - **Bring Your Own Model (Cloud or 100% Local):** Native live streaming with **Gemini Live 1** (`gemini-live-1`), **Gemini Live Duplex 1**, **OpenAI Realtime 2.1 / Mini**, or any **OpenAI-compatible local/cloud stack** (Ollama, llama.cpp, vLLM, Groq, OpenRouter + Whisper / Kokoro-82M / Piper).
 - **4-Layer HiDPI Canvas2D Engine:** `rbush` spatial culling, dirty-flagged idle rendering, Sketchy (`roughjs`) & Crisp styles, `perfect-freehand` ink, **markdown `table`s**, **formatted `math` cards**, **syntax-highlighted `code_block`s**, **pinned element comments**, magnetic snap guides, align/distribute/group (`Ctrl+G`), **Command Palette (`Ctrl+K`)**, interactive **Minimap**, **Auto-Tidy LR/TB** (`Ctrl+Shift+L`), `.excalidraw` import, and 4 bidirectional themes (**Sunlit Vellum**, **Dark**, **Paper**, **Blueprint**).
-- **Zero-Install Web, Real-Time Multiplayer & MCP `2026-07-28`:** Runs offline in the browser with `y-indexeddb` — or self-host the single-port **Hocuspocus Yjs (`/collab`)** + Hono server with live collaborator cursors, SHA-256 hashed RBAC tokens, and Streamable HTTP `/mcp` + `coframe-mcp` stdio CLI.
+- **Zero-Install Web, Real-Time Multiplayer & MCP `2026-07-28`:** Runs offline in the browser with `y-indexeddb` — or self-host the single-port **Hocuspocus Yjs (`/collab`)** + Hono server with live collaborator cursors, SHA-256 hashed RBAC tokens, and Streamable HTTP `/mcp` + `inkpair-mcp` stdio CLI.
 
 ---
 
 ## Use Online (Zero-Install Website) & Deployment
 
-Coframe works in **two deployment modes**:
+Inkpair works in **two deployment modes**:
 
 ### Option A — Hosted Zero-Install Static Website (Vercel / Cloudflare Pages / Netlify)
 Users open your website and immediately draw, run the zero-key live demo, drop files, save boards offline in IndexedDB, import/export `.wb` & `.excalidraw`, and connect their own BYOK API keys directly from the browser — **no local install required**.
@@ -69,7 +69,7 @@ Users open your website and immediately draw, run the zero-key live demo, drop f
 One Node 24 container serves the **web app**, **HTTP API**, **`/mcp`**, **SSE**, and **Yjs multiplayer WebSocket (`/collab`)** on a single port (`8787`):
 
 ```bash
-cp .env.example .env   # Optional server-managed keys & COFRAME_REQUIRE_AUTH=true
+cp .env.example .env   # Optional server-managed keys & INKPAIR_REQUIRE_AUTH=true
 docker compose up --build
 ```
 
@@ -79,7 +79,7 @@ Add `--profile local-voice` to also run the optional offline `faster-whisper` + 
 docker compose --profile local-voice up --build
 ```
 
-For public or shared deployments, set `COFRAME_REQUIRE_AUTH=true` and `COFRAME_ADMIN_KEY=<strong-random-secret>` in `.env`.
+For public or shared deployments, set `INKPAIR_REQUIRE_AUTH=true` and `INKPAIR_ADMIN_KEY=<strong-random-secret>` in `.env`.
 
 ---
 
@@ -87,14 +87,14 @@ For public or shared deployments, set `COFRAME_REQUIRE_AUTH=true` and `COFRAME_A
 
 ```mermaid
 flowchart LR
-  subgraph Client["Web PWA & Desktop (@coframe/web + @coframe/desktop)"]
-    UI["Coframe Studio UI\n(Lens · Point & Ask · Drop Front Door · Demo)"]
-    CE["@coframe/canvas-engine\n(Canvas2D · Yjs · Animator · Exporters)"]
-    AQ["@coframe/ai-core\n(Causal ActionQueue · Audio · Sources)"]
-    PR["@coframe/providers\n(Gemini Live · OpenAI · Modular)"]
+  subgraph Client["Web PWA & Desktop (@inkpair/web + @inkpair/desktop)"]
+    UI["Inkpair Studio UI\n(Lens · Point & Ask · Drop Front Door · Demo)"]
+    CE["@inkpair/canvas-engine\n(Canvas2D · Yjs · Animator · Exporters)"]
+    AQ["@inkpair/ai-core\n(Causal ActionQueue · Audio · Sources)"]
+    PR["@inkpair/providers\n(Gemini Live · OpenAI · Modular)"]
   end
 
-  subgraph Server["Single-Port Self-Host (@coframe/server :8787)"]
+  subgraph Server["Single-Port Self-Host (@inkpair/server :8787)"]
     API["Hono API\nToken Broker · /mcp · SSE · Static SPA"]
     WS["Hocuspocus Yjs (/collab)\nSync · Presence · onAuthenticate"]
     HUB["RoomHub\n(.yjs persistence · Hashed Tokens · RBAC)"]
@@ -113,15 +113,15 @@ flowchart LR
 
 | Package | Responsibility |
 | :--- | :--- |
-| `@coframe/schema` | Zod contracts for elements, comments, templates, authorship, RBAC, Action Protocol v1, scene graphs |
-| `@coframe/layout-engine` | Relative placement, spiral collision avoidance, port spreading, LR/TB Auto-Tidy, 10 diagram layouts |
-| `@coframe/canvas-engine` | 4-layer Canvas2D engine, perimeter + writing-phase animator, `MoveAnimation`, SVG/PNG/PDF/ADR/Study Sheet/`.wb` exporters, Excalidraw importer |
-| `@coframe/ai-core` | Causal story-order `ActionQueue`, SVG stroke sanitizer, board-first perception prompts, Sources PDF/file extraction, WebAudio PCM scheduler |
-| `@coframe/providers` | `GeminiLiveSession`, `OpenAIRealtimeSession`, `ModularPipelineSession`, `<wb-action>` stream parser |
-| `@coframe/mode-packs` | `Tutor`, `Architect`, `Facilitator`, `Co-Thinker`, and `Kids Explorer` modes + 8 starter templates |
-| `@coframe/platform` | `PlatformBridge` abstraction for Web storage/files vs. Desktop OS integration |
-| `@coframe/mcp-server` | Stateless MCP `2026-07-28` JSON-RPC 2.0 handler + `coframe-mcp` stdio CLI |
-| `@coframe/agent-sdk` | Lightweight TypeScript client SDK for external agents |
+| `@inkpair/schema` | Zod contracts for elements, comments, templates, authorship, RBAC, Action Protocol v1, scene graphs |
+| `@inkpair/layout-engine` | Relative placement, spiral collision avoidance, port spreading, LR/TB Auto-Tidy, 10 diagram layouts |
+| `@inkpair/canvas-engine` | 4-layer Canvas2D engine, perimeter + writing-phase animator, `MoveAnimation`, SVG/PNG/PDF/ADR/Study Sheet/`.wb` exporters, Excalidraw importer |
+| `@inkpair/ai-core` | Causal story-order `ActionQueue`, SVG stroke sanitizer, board-first perception prompts, Sources PDF/file extraction, WebAudio PCM scheduler |
+| `@inkpair/providers` | `GeminiLiveSession`, `OpenAIRealtimeSession`, `ModularPipelineSession`, `<wb-action>` stream parser |
+| `@inkpair/mode-packs` | `Tutor`, `Architect`, `Facilitator`, `Co-Thinker`, and `Kids Explorer` modes + 8 starter templates |
+| `@inkpair/platform` | `PlatformBridge` abstraction for Web storage/files vs. Desktop OS integration |
+| `@inkpair/mcp-server` | Stateless MCP `2026-07-28` JSON-RPC 2.0 handler + `inkpair-mcp` stdio CLI |
+| `@inkpair/agent-sdk` | Lightweight TypeScript client SDK for external agents |
 | `apps/server` | Single-port Hono API + Hocuspocus Yjs WS (`/collab`), auth, SSRF guards, hashed tokens, `/mcp`, OpenAPI |
 | `apps/web` | Zero-install PWA React 19 + Vite flagship studio app |
 | `apps/desktop` | Tauri v2 desktop wrapper (icons, runtime probe, local bundle I/O) |
@@ -148,10 +148,10 @@ Enable **Developer & MCP Mode** in **Settings**, then open **MCP & Apps** or **S
 
 ```bash
 # Claude Code
-claude mcp add --transport http coframe http://localhost:8787/mcp --header "Authorization: Bearer <TOKEN>"
+claude mcp add --transport http inkpair http://localhost:8787/mcp --header "Authorization: Bearer <TOKEN>"
 
 # Codex
-codex mcp add coframe --url http://localhost:8787/mcp
+codex mcp add inkpair --url http://localhost:8787/mcp
 ```
 
 ---
@@ -189,7 +189,7 @@ pnpm test        # Vitest suite (8 suites, 40 tests)
 ## Security & Privacy
 
 - Direct BYOK keys stay locally in your browser (`localStorage`) or OS vault on Desktop — never embedded in bundles or logged.
-- Public self-hosts support `COFRAME_REQUIRE_AUTH=true`, `COFRAME_ADMIN_KEY`, SHA-256 hashed room tokens with TTL & revocation, `ALLOWED_ORIGINS` checks, and DNS + private-IP SSRF protection.
+- Public self-hosts support `INKPAIR_REQUIRE_AUTH=true`, `INKPAIR_ADMIN_KEY`, SHA-256 hashed room tokens with TTL & revocation, `ALLOWED_ORIGINS` checks, and DNS + private-IP SSRF protection.
 - See [`SECURITY.md`](./SECURITY.md) to report vulnerabilities.
 
 ## Contributing

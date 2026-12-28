@@ -1,5 +1,5 @@
-import type { ActionQueue } from "@coframe/ai-core";
-import { mapToolCallToAction } from "@coframe/ai-core";
+import type { ActionQueue } from "@inkpair/ai-core";
+import { mapToolCallToAction } from "@inkpair/ai-core";
 
 const DEMO_LATENCY_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 170">
   <rect x="0" y="0" width="340" height="170" rx="10" fill="#fbf9f5"/>
@@ -20,7 +20,7 @@ function pause(ms: number): Promise<void> {
 /**
  * Zero-Key Interactive Live Demo:
  * Runs a real choreographed human whiteboard walkthrough directly through ActionQueue
- * so anyone opening Coframe sees causal story-order drawing, red-pen critique, live draft proposal,
+ * so anyone opening Inkpair sees causal story-order drawing, red-pen critique, live draft proposal,
  * and stroke-by-stroke SVG sketching in 5 seconds — no API key required!
  */
 export async function runZeroKeyInteractiveDemo(

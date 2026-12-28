@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BoardActionSchema, BoardElementSchema, canRoleMutateElement, getActionLane } from "./index.js";
 
-describe("@coframe/schema", () => {
+describe("@inkpair/schema", () => {
   it("validates BoardElement defaults and rejects invalid opacity", () => {
     const valid = BoardElementSchema.parse({
       id: "el_1",
@@ -27,7 +27,7 @@ describe("@coframe/schema", () => {
         w: 10,
         h: 10,
         opacity: 1.5,
-        author: { kind: "ai", peerId: "ai_1", displayName: "Coframe AI" },
+        author: { kind: "ai", peerId: "ai_1", displayName: "Inkpair AI" },
         createdAt: 1,
         updatedAt: 1
       })

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Download, FileCode2, FileText, ImageDown, RotateCcw, Settings, Upload, X } from "lucide-react";
-import type { BoardTheme, GridStyle, RenderStyle } from "@coframe/schema";
+import type { BoardTheme, GridStyle, RenderStyle } from "@inkpair/schema";
 
 export type AiEtiquette = "hands_free" | "ptt" | "ask_only";
 
@@ -65,7 +65,7 @@ export function SettingsModal({
   return (
     <dialog
       ref={ref}
-      className="coframe-dialog"
+      className="inkpair-dialog"
       style={{ width: "min(560px, calc(100vw - 32px))" }}
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby="settings-title"

@@ -44,7 +44,7 @@ fn list_known_local_runtimes() -> Vec<RuntimeProbe> {
         },
         RuntimeProbe {
             id: "voice_local",
-            label: "Coframe Local Voice Sidecar",
+            label: "Inkpair Local Voice Sidecar",
             endpoint: "http://localhost:8090/v1",
             reachable: port_open("127.0.0.1:8090"),
         },
@@ -69,5 +69,5 @@ fn main() {
             write_local_bundle
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Coframe desktop app");
+        .expect("error while running Inkpair desktop app");
 }

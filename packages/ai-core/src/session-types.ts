@@ -1,4 +1,4 @@
-import type { CaptionEntry, DeicticContext, DuplexKnobs, ModeId, SceneDiff } from "@coframe/schema";
+import type { CaptionEntry, DeicticContext, DuplexKnobs, ModeId, SceneDiff } from "@inkpair/schema";
 
 export interface SessionCapabilities {
   nativeAudio: boolean;

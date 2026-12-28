@@ -10,7 +10,7 @@ import {
 } from "./gemini-live.js";
 import { StreamingActionTagParser, sanitizeForTts, splitSpeakableSentences } from "./modular-stream-parser.js";
 
-describe("@coframe/providers StreamingActionTagParser", () => {
+describe("@inkpair/providers StreamingActionTagParser", () => {
   it("streams prose immediately while buffering split <wb-action> tags across tokens and preserving beat order", () => {
     const parser = new StreamingActionTagParser();
     const r1 = parser.push("First let's draw <wb-");
@@ -44,7 +44,7 @@ describe("@coframe/providers StreamingActionTagParser", () => {
   });
 });
 
-describe("@coframe/providers Gemini Live parsers", () => {
+describe("@inkpair/providers Gemini Live parsers", () => {
   it("handles Bidi setupComplete, streaming TEXT parts, function calls, and thinking IDLE gate", () => {
     const state: BidiParseState = {
       modelTranscriptId: "m_1",

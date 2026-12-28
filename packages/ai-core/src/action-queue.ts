@@ -1,8 +1,10 @@
-import type { BoardAction, BoardElement, Point, QueuedAction } from "@coframe/schema";
-import { getActionLane } from "@coframe/schema";
-import { buildDiagramLayout, computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@coframe/layout-engine";
-import { AI_ORIGIN, type CanvasEngine, EXTERNAL_AGENT_ORIGIN, THEME_PALETTES, estimateNaturalDrawDuration } from "@coframe/canvas-engine";
+import type { BoardAction, BoardElement, Point, QueuedAction } from "@inkpair/schema";
+import { getActionLane } from "@inkpair/schema";
+import { buildDiagramLayout, computeFrameBounds, elementToRect, estimateNodeSize, routeSmartConnector, solvePlacement } from "@inkpair/layout-engine";
+import { AI_ORIGIN, type CanvasEngine, EXTERNAL_AGENT_ORIGIN, THEME_PALETTES, estimateNaturalDrawDuration } from "@inkpair/canvas-engine";
 import { extractSvgStrokePolylines, sanitizeSvgIllustration } from "./svg-sanitize.js";
+
+export const INKPAIR_AI_PEER_ID = "inkpair-ai";
 
 export interface ActionResult {
   ok: boolean;
@@ -210,7 +212,7 @@ export class ActionQueue {
       // Headless tests commit synchronously
       void task().catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error("[coframe] draw error:", err);
+        console.error("[inkpair] draw error:", err);
         this.hooks.onError?.(msg);
       });
       return;
@@ -220,7 +222,7 @@ export class ActionQueue {
       () => undefined,
       (err) => {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error("[coframe] drawChain error (recovered):", err);
+        console.error("[inkpair] drawChain error (recovered):", err);
         this.hooks.onError?.(msg);
       }
     );
@@ -239,8 +241,8 @@ export class ActionQueue {
       turnEpoch: opts?.turnEpoch ?? this.currentEpoch,
       enqueuedAt: Date.now(),
       action,
-      actorPeerId: opts?.actorPeerId ?? "coframe-ai",
-      actorName: opts?.actorName ?? "Coframe AI",
+      actorPeerId: opts?.actorPeerId ?? INKPAIR_AI_PEER_ID,
+      actorName: opts?.actorName ?? "Inkpair AI",
       actorKind: opts?.actorKind ?? "ai"
     };
     return this.executeOne(queued, opts?.skipIfExists, true);
@@ -255,8 +257,8 @@ export class ActionQueue {
       turnEpoch: opts?.turnEpoch ?? this.currentEpoch,
       enqueuedAt: Date.now(),
       action,
-      actorPeerId: opts?.actorPeerId ?? "coframe-ai",
-      actorName: opts?.actorName ?? "Coframe AI",
+      actorPeerId: opts?.actorPeerId ?? INKPAIR_AI_PEER_ID,
+      actorName: opts?.actorName ?? "Inkpair AI",
       actorKind: opts?.actorKind ?? "ai"
     };
 
@@ -1344,7 +1346,7 @@ export class ActionQueue {
           const ok = this.engine.store.upsertElement(el, origin, "collaborator");
           if (!ok) {
             const msg = `Canvas refused to write ${el.type} "${el.text ?? el.id}"`;
-            console.warn("[coframe]", msg);
+            console.warn("[inkpair]", msg);
             this.hooks.onError?.(msg);
           }
         }

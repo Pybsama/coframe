@@ -8,18 +8,18 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { Server as HocuspocusServer } from "@hocuspocus/server";
 import * as Y from "yjs";
-import { COFRAME_TOOL_DECLARATIONS, MODE_SYSTEM_PROMPTS } from "@coframe/ai-core";
-import { handleMcpRpc } from "@coframe/mcp-server";
-import { BoardActionSchema, RoomRoleSchema, type ModeId, type RoomRole } from "@coframe/schema";
+import { INKPAIR_TOOL_DECLARATIONS, MODE_SYSTEM_PROMPTS } from "@inkpair/ai-core";
+import { handleMcpRpc } from "@inkpair/mcp-server";
+import { BoardActionSchema, RoomRoleSchema, type ModeId, type RoomRole } from "@inkpair/schema";
 import { RoomHub } from "./room-hub.js";
 import { fetchSafeUrlText, runWebSearch, validatePublicUrl, type SearchProviderId } from "./web-tools.js";
 
 const PORT = Number(process.env.PORT ?? 8787);
 const SINGLE_PORT_COLLAB = process.env.SINGLE_PORT_COLLAB !== "false";
 const COLLAB_PORT = SINGLE_PORT_COLLAB ? PORT : Number(process.env.COLLAB_PORT ?? PORT + 1);
-const REQUIRE_AUTH = process.env.COFRAME_REQUIRE_AUTH === "true";
-const ADMIN_KEY = process.env.COFRAME_ADMIN_KEY?.trim() || "";
-const ALLOW_LOCAL_MCP = process.env.COFRAME_ALLOW_LOCAL_MCP === "true";
+const REQUIRE_AUTH = process.env.INKPAIR_REQUIRE_AUTH === "true";
+const ADMIN_KEY = process.env.INKPAIR_ADMIN_KEY?.trim() || "";
+const ALLOW_LOCAL_MCP = process.env.INKPAIR_ALLOW_LOCAL_MCP === "true";
 const ALLOWED_ORIGINS = new Set(
   (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://localhost:8787")
     .split(",")
@@ -109,11 +109,11 @@ app.use(
     allowHeaders: [
       "Content-Type",
       "Authorization",
-      "X-Coframe-Provider-Key",
-      "X-Coframe-Search-Key",
-      "X-Coframe-Search-Provider",
-      "X-Coframe-Room",
-      "X-Coframe-Agent-Name"
+      "X-Inkpair-Provider-Key",
+      "X-Inkpair-Search-Key",
+      "X-Inkpair-Search-Provider",
+      "X-Inkpair-Room",
+      "X-Inkpair-Agent-Name"
     ]
   })
 );
@@ -123,15 +123,15 @@ app.use(
   cors({
     origin: (origin) => (ALLOWED_ORIGINS.has(origin) ? origin : ""),
     allowMethods: ["POST", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Coframe-Room", "X-Coframe-Agent-Name", "Mcp-Method", "Mcp-Name"]
+    allowHeaders: ["Content-Type", "Authorization", "X-Inkpair-Room", "X-Inkpair-Agent-Name", "Mcp-Method", "Mcp-Name"]
   })
 );
 
 app.get("/api/health", (c) =>
   c.json({
     ok: true,
-    service: "coframe-server",
-    version: "0.3.0",
+    service: "inkpair-server",
+    version: "0.2.0-alpha",
     collabPort: COLLAB_PORT,
     collabPath: SINGLE_PORT_COLLAB ? "/collab" : undefined,
     singlePortCollab: SINGLE_PORT_COLLAB,
@@ -203,7 +203,7 @@ app.post("/api/rooms/:roomId/actions", async (c) => {
   const roomId = sanitizeRoomId(c.req.param("roomId"));
   const auth = authorizeRoomAccess(c.req.header("Authorization"), roomId, "write");
   if (!auth.ok) return c.json({ error: auth.error }, auth.status);
-  const actorName = auth.label !== "Local Client" ? auth.label : (c.req.header("X-Coframe-Agent-Name") ?? "API Agent");
+  const actorName = auth.label !== "Local Client" ? auth.label : (c.req.header("X-Inkpair-Agent-Name") ?? "API Agent");
   const body = (await c.req.json().catch(() => ({}))) as { actions?: unknown[]; actorName?: string };
   if (!Array.isArray(body.actions)) return c.json({ error: "actions array required" }, 400);
 
@@ -255,7 +255,7 @@ app.post("/api/search", async (c) => {
   if (!body?.query || typeof body.query !== "string") {
     return c.json({ error: "query string is required" }, 400);
   }
-  const headerProvider = c.req.header("X-Coframe-Search-Provider") as SearchProviderId | undefined;
+  const headerProvider = c.req.header("X-Inkpair-Search-Provider") as SearchProviderId | undefined;
   const rawProvider = headerProvider ?? body.provider ?? "free";
   const provider: SearchProviderId =
     rawProvider === "tavily" || rawProvider === "brave" || rawProvider === "exa" || rawProvider === "serper"
@@ -271,7 +271,7 @@ app.post("/api/search", async (c) => {
           : provider === "serper"
             ? process.env.SERPER_API_KEY
             : undefined;
-  const apiKey = c.req.header("X-Coframe-Search-Key") || envKey;
+  const apiKey = c.req.header("X-Inkpair-Search-Key") || envKey;
   try {
     const out = await runWebSearch(body.query, provider, apiKey, Math.min(10, Math.max(1, body.limit ?? 6)));
     return c.json(out);
@@ -293,7 +293,7 @@ app.post("/api/sources/fetch", async (c) => {
   return c.json(result);
 });
 
-// Outbound MCP Client proxy (connect GitHub, Linear, Notion, or opt-in local MCP HTTP servers into Coframe)
+// Outbound MCP Client proxy (connect GitHub, Linear, Notion, or opt-in local MCP HTTP servers into Inkpair)
 app.post("/api/mcp-client/rpc", async (c) => {
   const auth = authorizeRoomAccess(c.req.header("Authorization"), undefined, "write");
   if (!auth.ok && REQUIRE_AUTH) return c.json({ error: auth.error }, auth.status);
@@ -319,7 +319,7 @@ app.post("/api/mcp-client/rpc", async (c) => {
     const check = await validatePublicUrl(body.serverUrl);
     if (!check.ok) {
       return c.json(
-        { error: `Blocked outbound MCP URL: ${check.reason} (set COFRAME_ALLOW_LOCAL_MCP=true for local MCP servers)` },
+        { error: `Blocked outbound MCP URL: ${check.reason} (set INKPAIR_ALLOW_LOCAL_MCP=true for local MCP servers)` },
         400
       );
     }
@@ -358,7 +358,7 @@ app.post("/api/live/gemini/session", async (c) => {
     systemInstruction?: string;
     outputModality?: "audio" | "text";
   };
-  const apiKey = c.req.header("X-Coframe-Provider-Key") || process.env.GEMINI_API_KEY;
+  const apiKey = c.req.header("X-Inkpair-Provider-Key") || process.env.GEMINI_API_KEY;
   if (!apiKey) return c.json({ error: "GEMINI_API_KEY is not configured on this server." }, 400);
 
   const model = body.model === "gemini-live-duplex-1" ? "gemini-live-duplex-1" : "gemini-live-1";
@@ -384,7 +384,7 @@ app.post("/api/live/gemini/session", async (c) => {
         model,
         store: false,
         system_instruction: systemInstruction,
-        tools: COFRAME_TOOL_DECLARATIONS.map((t) => ({
+        tools: INKPAIR_TOOL_DECLARATIONS.map((t) => ({
           type: "function",
           name: t.name,
           description: t.description,
@@ -418,7 +418,7 @@ app.post("/api/live/gemini/session", async (c) => {
 
 // Optional server-assisted key check so AQ.Ab8... keys and CORS-restricted keys verify accurately
 app.post("/api/live/gemini/verify", async (c) => {
-  const apiKey = c.req.header("X-Coframe-Provider-Key") || process.env.GEMINI_API_KEY;
+  const apiKey = c.req.header("X-Inkpair-Provider-Key") || process.env.GEMINI_API_KEY;
   if (!apiKey) return c.json({ ok: false, message: "No Gemini API key provided." }, 400);
   try {
     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
@@ -441,7 +441,7 @@ app.post("/api/live/openai/session", async (c) => {
     modeId?: ModeId;
     systemInstruction?: string;
   };
-  const apiKey = c.req.header("X-Coframe-Provider-Key") || process.env.OPENAI_API_KEY;
+  const apiKey = c.req.header("X-Inkpair-Provider-Key") || process.env.OPENAI_API_KEY;
   if (!apiKey) return c.json({ error: "OPENAI_API_KEY is not configured on this server." }, 400);
 
   const model = body.model === "gpt-realtime-2.1-mini" ? "gpt-realtime-2.1-mini" : "gpt-realtime-2.1";
@@ -496,8 +496,8 @@ app.post("/mcp", async (c) => {
     return c.json({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32001, message: "Bearer token required" } }, 401);
   }
   const isAdmin = isAdminAuthorized(bearer);
-  const roomId = sanitizeRoomId(tokenRec?.roomId && tokenRec.roomId !== "*" ? tokenRec.roomId : (c.req.header("X-Coframe-Room") ?? "main"));
-  const actorName = isAdmin ? "Server Admin" : (tokenRec?.label ?? c.req.header("X-Coframe-Agent-Name") ?? "MCP Agent");
+  const roomId = sanitizeRoomId(tokenRec?.roomId && tokenRec.roomId !== "*" ? tokenRec.roomId : (c.req.header("X-Inkpair-Room") ?? "main"));
+  const actorName = isAdmin ? "Server Admin" : (tokenRec?.label ?? c.req.header("X-Inkpair-Agent-Name") ?? "MCP Agent");
   const role: RoomRole = isAdmin ? "owner" : (tokenRec?.role ?? "collaborator");
 
   const response = await handleMcpRpc(rpc, hub, {
@@ -512,7 +512,7 @@ app.post("/mcp", async (c) => {
 app.get("/openapi.json", (c) =>
   c.json({
     openapi: "3.1.0",
-    info: { title: "Coframe Whiteboard API", version: "0.3.0" },
+    info: { title: "Inkpair Whiteboard API", version: "0.2.0-alpha" },
     paths: {
       "/api/health": { get: { summary: "Health, single-port WS info, and configured providers" } },
       "/api/rooms": { get: { summary: "List rooms" }, post: { summary: "Create or fetch room" } },
@@ -577,14 +577,14 @@ const collab = HocuspocusServer.configure({
 if (SINGLE_PORT_COLLAB) {
   void collab.listen().then(() => {
     console.log(
-      `[coframe-server] HTTP + /mcp + SSE + Yjs WS (/collab) listening on http://localhost:${PORT}${REQUIRE_AUTH ? " [AUTH REQUIRED]" : ""}`
+      `[inkpair-server] HTTP + /mcp + SSE + Yjs WS (/collab) listening on http://localhost:${PORT}${REQUIRE_AUTH ? " [AUTH REQUIRED]" : ""}`
     );
   });
 } else {
   serve({ fetch: app.fetch, port: PORT }, () => {
-    console.log(`[coframe-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
+    console.log(`[inkpair-server] HTTP + /mcp + SSE listening on http://localhost:${PORT}`);
   });
   void collab.listen().then(() => {
-    console.log(`[coframe-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
+    console.log(`[inkpair-collab] Hocuspocus Yjs WS listening on ws://localhost:${COLLAB_PORT}`);
   });
 }

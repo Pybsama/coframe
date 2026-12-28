@@ -1,4 +1,4 @@
-import type { BoardElement, Point } from "@coframe/schema";
+import type { BoardElement, Point } from "@inkpair/schema";
 
 export interface AnimatedStroke {
   id: string;

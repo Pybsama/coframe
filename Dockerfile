@@ -12,7 +12,7 @@ ENV NODE_ENV=production
 ENV PORT=8787
 ENV SINGLE_PORT_COLLAB=true
 ENV WEB_DIST_DIR=/app/apps/web/dist
-ENV COFRAME_DATA_DIR=/data/rooms
+ENV INKPAIR_DATA_DIR=/data/rooms
 RUN corepack enable && corepack prepare pnpm@11.8.0 --activate
 COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
 COPY --from=builder /app/node_modules ./node_modules

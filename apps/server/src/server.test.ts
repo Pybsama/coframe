@@ -2,13 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { handleMcpRpc } from "@coframe/mcp-server";
+import { handleMcpRpc } from "@inkpair/mcp-server";
 import { RoomHub } from "./room-hub.js";
 import { extractReadableTextFromHtml, validatePublicUrl } from "./web-tools.js";
 
-describe("@coframe/server RoomHub + MCP deduplication", () => {
+describe("@inkpair/server RoomHub + MCP deduplication", () => {
   it("broadcasts exact created element IDs on SSE so Hocuspocus clients never duplicate nodes, and enforces RBAC", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "coframe-srv-test-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "inkpair-srv-test-"));
     try {
       const hub = new RoomHub(tmpDir);
       const seen: Array<{ id?: string; createdElementId?: string }> = [];
@@ -76,7 +76,7 @@ describe("@coframe/server RoomHub + MCP deduplication", () => {
   });
 
   it("hashes scoped room tokens on disk, hides raw tokens on list, and enforces TTL + revocation", () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "coframe-tok-test-"));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "inkpair-tok-test-"));
     try {
       const hub = new RoomHub(tmpDir);
       const minted = hub.mintToken("r1", "drafter", "CI Bot", { ttlMs: 60_000 });

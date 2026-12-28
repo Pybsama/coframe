@@ -1,7 +1,7 @@
 [package]
-name = "coframe-desktop"
-version = "0.3.0"
-description = "Coframe native Tauri v2 desktop wrapper"
+name = "inkpair-desktop"
+version = "0.2.0-alpha.0"
+description = "Inkpair native Tauri v2 desktop wrapper"
 license = "Apache-2.0"
 edition = "2021"
 

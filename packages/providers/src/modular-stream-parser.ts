@@ -1,5 +1,5 @@
-import type { BoardAction } from "@coframe/schema";
-import { BoardActionSchema } from "@coframe/schema";
+import type { BoardAction } from "@inkpair/schema";
+import { BoardActionSchema } from "@inkpair/schema";
 
 export interface ParsedChunk {
   spokenText: string;

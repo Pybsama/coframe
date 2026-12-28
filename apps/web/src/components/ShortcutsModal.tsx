@@ -48,7 +48,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   return (
     <dialog
       ref={ref}
-      className="coframe-dialog"
+      className="inkpair-dialog"
       style={{ width: "min(620px, calc(100vw - 32px))" }}
       {...({ closedby: "any" } as Record<string, string>)}
       aria-labelledby="shortcuts-title"

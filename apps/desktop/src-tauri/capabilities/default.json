@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability set for Coframe Desktop main window.",
+  "description": "Default capability set for Inkpair Desktop main window.",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

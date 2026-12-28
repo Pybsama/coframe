@@ -8,12 +8,12 @@ import {
   type ProposalGroupSummary,
   type RoomRole,
   type SceneGraph
-} from "@coframe/schema";
-import { elementToRect, unionRects } from "@coframe/layout-engine";
+} from "@inkpair/schema";
+import { elementToRect, unionRects } from "@inkpair/layout-engine";
 
-export const HUMAN_ORIGIN = "coframe:human";
-export const AI_ORIGIN = "coframe:ai";
-export const EXTERNAL_AGENT_ORIGIN = "coframe:external";
+export const HUMAN_ORIGIN = "inkpair:human";
+export const AI_ORIGIN = "inkpair:ai";
+export const EXTERNAL_AGENT_ORIGIN = "inkpair:external";
 
 export class BoardStore {
   readonly doc: Y.Doc;
@@ -60,7 +60,7 @@ export class BoardStore {
     this.metaMap.observe(notify);
 
     if (enableIndexedDb) {
-      this.persistence = new IndexeddbPersistence(`coframe-board-${boardId}`, this.doc);
+      this.persistence = new IndexeddbPersistence(`inkpair-board-${boardId}`, this.doc);
     }
   }
 

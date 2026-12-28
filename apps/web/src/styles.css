@@ -898,7 +898,7 @@ select:focus-visible {
 }
 
 /* Native Modal Dialog (MWG compliant) */
-dialog.coframe-dialog {
+dialog.inkpair-dialog {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-bright);
@@ -909,11 +909,11 @@ dialog.coframe-dialog {
   box-shadow: var(--shadow-lg);
 }
 
-dialog.coframe-dialog:modal {
+dialog.inkpair-dialog:modal {
   overscroll-behavior: contain;
 }
 
-dialog.coframe-dialog::backdrop {
+dialog.inkpair-dialog::backdrop {
   background: var(--scrim);
   overflow: hidden;
   overscroll-behavior: contain;

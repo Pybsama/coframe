@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { MODE_SYSTEM_PROMPTS } from "@coframe/ai-core";
-import type { BoardElement, BoardTemplateId, GridStyle, ModeId, RenderStyle } from "@coframe/schema";
-import { elementToRect, routeSmartConnector } from "@coframe/layout-engine";
-import { AI_ORIGIN, HUMAN_ORIGIN, type BoardStore, seedSampleRaftBoard } from "@coframe/canvas-engine";
+import { MODE_SYSTEM_PROMPTS } from "@inkpair/ai-core";
+import type { BoardElement, BoardTemplateId, GridStyle, ModeId, RenderStyle } from "@inkpair/schema";
+import { elementToRect, routeSmartConnector } from "@inkpair/layout-engine";
+import { AI_ORIGIN, HUMAN_ORIGIN, type BoardStore, seedSampleRaftBoard } from "@inkpair/canvas-engine";
 
 export const ModePackManifestSchema = z.object({
   id: z.string().min(1),
@@ -185,7 +185,7 @@ function makeSimpleEl(
     opacity: 1,
     locked: false,
     tags: [],
-    author: { kind: "ai", peerId: "coframe-ai", displayName: "Coframe AI" },
+    author: { kind: "ai", peerId: "inkpair-ai", displayName: "Inkpair AI" },
     fontSize: 15,
     textAlign: "left",
     startArrow: "none",
@@ -253,7 +253,7 @@ export function seedBoardTemplate(store: BoardStore, template: BoardTemplateId):
 
   const now = Date.now();
   const human = { kind: "human" as const, peerId: "local-user", displayName: "You" };
-  const ai = { kind: "ai" as const, peerId: "coframe-ai", displayName: "Coframe AI" };
+  const ai = { kind: "ai" as const, peerId: "inkpair-ai", displayName: "Inkpair AI" };
 
   if (template === "system-design") {
     store.updateMeta({
@@ -394,7 +394,7 @@ export function seedBoardTemplate(store: BoardStore, template: BoardTemplateId):
         h: 196,
         strokeColor: "#BA1A1A",
         fillColor: "#FFF5DB",
-        text: "Key Risks & Blockers\n• Scope creep before beta\n• Onboarding friction on mobile\n• Say 'Ask Coframe' to brainstorm mitigations!"
+        text: "Key Risks & Blockers\n• Scope creep before beta\n• Onboarding friction on mobile\n• Say 'Ask Inkpair' to brainstorm mitigations!"
       }),
       AI_ORIGIN,
       "owner"
@@ -519,7 +519,7 @@ export function seedBoardTemplate(store: BoardStore, template: BoardTemplateId):
       "owner"
     );
     store.addMemory(
-      { id: "fp_m1", kind: "open_question", text: "Try solving 1/2 + 1/8 with the Coframe Explorer tutor!", relatedElementIds: ["fp_quiz"], author: ai, createdAt: now },
+      { id: "fp_m1", kind: "open_question", text: "Try solving 1/2 + 1/8 with the Inkpair Explorer tutor!", relatedElementIds: ["fp_quiz"], author: ai, createdAt: now },
       AI_ORIGIN
     );
     return;

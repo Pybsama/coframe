@@ -1,10 +1,10 @@
 # Code of Conduct
 
-Coframe follows the spirit of the [Contributor Covenant v2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+Inkpair follows the spirit of the [Contributor Covenant v2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
 
 ## Our Pledge
 
-We pledge to make participation in Coframe a harassment-free, welcoming, and constructive experience for everyone, regardless of background, experience level, identity, or perspective.
+We pledge to make participation in Inkpair a harassment-free, welcoming, and constructive experience for everyone, regardless of background, experience level, identity, or perspective.
 
 ## Expected Behavior
 

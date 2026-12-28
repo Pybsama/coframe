@@ -1,4 +1,4 @@
-import type { BoardTheme } from "@coframe/schema";
+import type { BoardTheme } from "@inkpair/schema";
 
 export interface ThemePalette {
   bg: string;

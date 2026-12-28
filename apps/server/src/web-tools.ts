@@ -116,7 +116,7 @@ export async function fetchSafeUrlText(rawUrl: string): Promise<{ ok: true; titl
         redirect: "manual",
         signal: ac.signal,
         headers: {
-          "User-Agent": "CoframeBot/0.2 (+https://github.com/coframe/coframe)",
+          "User-Agent": "InkpairBot/0.2 (+https://github.com/inkpair/inkpair)",
           Accept: "text/html,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.5"
         }
       });
@@ -170,7 +170,7 @@ async function searchDuckDuckGoFree(query: string, limit = 6): Promise<WebSearch
   try {
     const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; Coframe/0.2)",
+        "User-Agent": "Mozilla/5.0 (compatible; Inkpair/0.2)",
         Accept: "text/html"
       }
     });

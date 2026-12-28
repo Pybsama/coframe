@@ -29,7 +29,7 @@ export interface PlatformBridge {
   openExternalUrl(url: string): void;
 }
 
-const STORAGE_PREFIX = "coframe.secret.";
+const STORAGE_PREFIX = "inkpair.secret.";
 
 /**
  * Web default SecretVault.
@@ -116,14 +116,14 @@ export function createWebPlatformBridge(secretMode: "local" | "session" = "local
       const authHeader = token ? ` --header "Authorization: Bearer ${token}"` : "";
       switch (client) {
         case "claude_code":
-          return `claude mcp add --transport http coframe ${mcpUrl}${authHeader}`;
+          return `claude mcp add --transport http inkpair ${mcpUrl}${authHeader}`;
         case "codex":
-          return `codex mcp add coframe --url ${mcpUrl}`;
+          return `codex mcp add inkpair --url ${mcpUrl}`;
         case "cursor":
           return JSON.stringify(
             {
               mcpServers: {
-                coframe: {
+                inkpair: {
                   url: mcpUrl,
                   ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {})
                 }

@@ -1,4 +1,4 @@
-import type { BoardElement } from "@coframe/schema";
+import type { BoardElement } from "@inkpair/schema";
 import { elementToRect, routeSmartConnector, spreadEdgePorts, type Rect } from "./index.js";
 
 export interface TidyResult {

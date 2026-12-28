@@ -1,12 +1,12 @@
 import {
-  COFRAME_TOOL_DECLARATIONS,
+  INKPAIR_TOOL_DECLARATIONS,
   type LiveBoardSession,
   type NormalizedLiveEvent,
   type SessionCapabilities,
   type SessionInitConfig,
   type VisionFrameMeta
-} from "@coframe/ai-core";
-import type { DeicticContext, SceneDiff } from "@coframe/schema";
+} from "@inkpair/ai-core";
+import type { DeicticContext, SceneDiff } from "@inkpair/schema";
 
 /**
  * OpenAI Realtime API adapter (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`):
@@ -113,7 +113,7 @@ export class OpenAIRealtimeSession implements LiveBoardSession {
                 ...(config.voice && this.outputModality === "audio"
                   ? { audio: { output: { voice: config.voice } } }
                   : {}),
-                tools: COFRAME_TOOL_DECLARATIONS.map((t) => ({
+                tools: INKPAIR_TOOL_DECLARATIONS.map((t) => ({
                   type: "function",
                   name: t.name,
                   description: t.description,
