@@ -80,6 +80,8 @@
   --secondary-soft: rgba(123, 224, 214, 0.16);
   --on-secondary: #06282a;
   --on-secondary-soft: #aef7ef;
+  --success: #7ae5a8;
+  --success-soft: rgba(122, 229, 168, 0.16);
 }
 
 *,
